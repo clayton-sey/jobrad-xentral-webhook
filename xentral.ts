@@ -133,9 +133,10 @@ export class XentralService {
       lineItems: opts.lineItems.map(item => ({
         product: { id: item.productId },
         quantity: item.quantity,
-        price: item.price < 0
-          ? { net: { amount: (item.price / 1.19).toFixed(2), currency: "EUR" }, gross: { amount: item.price.toFixed(2), currency: "EUR" } }
-          : item.price
+        price: {
+          net: { amount: (item.price / 1.19).toFixed(2), currency: "EUR" },
+          gross: { amount: item.price.toFixed(2), currency: "EUR" }
+        }
       }))
     };
     const response = await this.request("/api/v3/salesOrders", {

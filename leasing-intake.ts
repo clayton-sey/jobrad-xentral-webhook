@@ -13,7 +13,7 @@ import fs from "fs";
 import path from "path";
 import { parseBusinessBike, parseWithAI, ParseError } from "./leasing-parsers";
 import type { LeasingOrder, Portal } from "./leasing-parsers";
-import { getCatalog, mapOrder, checkOrder, round2, DISCOUNT_SKU } from "./leasing-mapper";
+import { getCatalog, mapOrder, checkOrder, round2, DISCOUNT_SKU, SHIPPING_SKU } from "./leasing-mapper";
 import { XentralService } from "./xentral";
 
 interface Provider {
@@ -146,7 +146,7 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
       lineItems.push({ productId: discountProduct.id, quantity: 1, price: -discount });
     }
 
-    const withShipping = lines.some(l => l.kind === "shipping");
+    const withShipping = lines.some(l => l.kind === "shipping" || byId.get(l.productId)?.number === SHIPPING_SKU);
     const tags = [provider.triggerTag, "Leasing-Processed"]; // Leasing-Processed -> leasing-agent fasst den Auftrag nicht nochmal an
     if (!withShipping) tags.push("Abholung Hamburg");
 

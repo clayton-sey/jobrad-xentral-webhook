@@ -127,6 +127,8 @@ async function endpoints() {
     assert.deepEqual(o.deviatingShipToAddress, { name: "Erika Musterfrau", street: "Musterstraße 12", zipCode: "47058", city: "Duisburg", country: "DE" });
     assert.deepEqual(o.tags.map((t: any) => t.title), ["Business Bike", "Leasing-Processed"]); // mit Versand -> keine Abholung
     assert.equal(o.project, null);
+    const first = o.lineItems[0];
+    assert.deepEqual(first.price, { net: { amount: (2499 / 1.19).toFixed(2), currency: "EUR" }, gross: { amount: "2499.00", currency: "EUR" } });
     const discount = o.lineItems.at(-1);
     assert.equal(discount.price.gross.amount, "-160.56"); // 6 % von 2676
     assert.equal(o.lineItems.length, 5);
