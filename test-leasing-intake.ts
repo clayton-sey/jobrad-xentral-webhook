@@ -137,6 +137,7 @@ async function endpoints() {
 
     const o = posted[0];
     assert.equal(o.customerOrderNumber, "C0000000000000001");
+    assert.equal(o.internalDesignation, "Erika Musterfrau");
     assert.equal(o.address.id, "777");
     assert.equal(o.documentAddress.name, "PEAC (Germany) GmbH");
     assert.deepEqual(o.deviatingShipToAddress, { name: "Erika Musterfrau", street: "Musterstraße 12", zipCode: "47058", city: "Duisburg", country: "DE" });

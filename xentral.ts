@@ -93,6 +93,7 @@ export class XentralService {
       },
       deviatingShipToAddress: deviatingShipToAddress,
       customerOrderNumber: customerOrderNumber,
+      ...(customerName ? { internalDesignation: customerName } : {}),
 
       lineItems: lineItems.map(item => ({
         product: { id: item.productId },
@@ -122,6 +123,7 @@ export class XentralService {
     tags: string[];
     projectId: string | null;
     customerOrderNumber: string;
+    internalDesignation: string;
     documentAddress: any;
     deviatingShipToAddress: any | null;
   }) {
@@ -132,6 +134,7 @@ export class XentralService {
       documentAddress: opts.documentAddress,
       deviatingShipToAddress: opts.deviatingShipToAddress,
       customerOrderNumber: opts.customerOrderNumber,
+      internalDesignation: opts.internalDesignation,
       lineItems: opts.lineItems.map(item => ({
         product: { id: item.productId },
         quantity: item.quantity,

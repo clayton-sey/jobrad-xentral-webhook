@@ -92,12 +92,14 @@ export async function runLeasingAgent() {
         .map((t: any) => ({title: t.title}));
       preservedTags.push({title: "Leasing-Processed"});
 
-      // 5. Update Order Address & Tags
+      // 5. Update Order Address, Internal Designation & Tags
+      const customerLabel = order.internalDesignation || deviatingShipToAddress?.name || order.customerName || undefined;
       await request(`/api/v3/salesOrders/${order.id}`, {
         method: "PATCH",
         body: JSON.stringify({ 
           documentAddress: provider.documentAddress, 
           deviatingShipToAddress: deviatingShipToAddress,
+          ...(customerLabel ? { internalDesignation: customerLabel } : {}),
           tags: preservedTags 
         })
       });

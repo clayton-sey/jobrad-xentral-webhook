@@ -171,9 +171,10 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
       ? String(existingCustomer.id)
       : await x.createCustomer(order.customer.firstName || "Unbekannt", order.customer.lastName || "Unbekannt", email);
 
+    const customerFullName = `${order.customer.firstName ?? ""} ${order.customer.lastName ?? ""}`.trim() || "Kunde";
     const a = order.customer.address;
     const deviatingShipToAddress = a
-      ? { name: `${order.customer.firstName} ${order.customer.lastName}`.trim(), street: a.street, zipCode: a.zipCode, city: a.city, country: a.country }
+      ? { name: customerFullName, street: a.street, zipCode: a.zipCode, city: a.city, country: a.country }
       : null;
 
     const created = await x.createLeasingSalesOrder({
@@ -182,6 +183,7 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
       tags,
       projectId: selectedProject.id,
       customerOrderNumber: ref,
+      internalDesignation: customerFullName,
       documentAddress: provider.documentAddress,
       deviatingShipToAddress,
     });
