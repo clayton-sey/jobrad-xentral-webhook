@@ -86,6 +86,15 @@ async function endpoints() {
       const page = Number(new URL(url).searchParams.get("page[number]"));
       return json({ data: page === 1 ? products : [] });
     }
+    if (url.includes("/api/v1/projects")) {
+      return json({
+        data: [
+          { id: "5", name: "Kauf Kunde", keyName: "CLAYTONSHOP" },
+          { id: "6", name: "Leasing Abholung", keyName: "LEASING-ABHOLUNG" },
+          { id: "7", name: "Leasing Versand", keyName: "LEASING-VERSAND" },
+        ],
+      });
+    }
     if (url.includes("/api/v1/salesOrders?")) return json({ data: posted.length ? [{}] : [] });
     if (url.includes("/api/v2/customers?")) return json({ data: [] });
     if (url.endsWith("/api/v2/customers") && init?.method === "POST") return json({}, 201, { location: "/api/v2/customers/777" });
@@ -110,23 +119,29 @@ async function endpoints() {
     const ex: any = await (await call("/leasing/extract", { url, text })).json();
     assert.equal(ex.existing, false);
     assert.equal(ex.provider.discountPercent, 6);
+    assert.equal(ex.suggestedProjectId, "7"); // Versandposition vorhanden -> Leasing Versand vorgeschlagen
 
     const chosen = ex.lines.map((l: any) => ({
       ...l,
       productId: l.productId ?? l.candidates[0].id, // im Popup ausgewaehlt
     }));
-    const cr = await call("/leasing/create", { url, order: ex.order, lines: chosen });
+    // Ohne projectId -> 400
+    assert.equal((await call("/leasing/create", { url, order: ex.order, lines: chosen })).status, 400);
+
+    // Explizit "Leasing Abholung" (ID 6) gewaehlt -> setzt Projekt 6 und KEINEN "Abholung Hamburg" Tag
+    const cr = await call("/leasing/create", { url, order: ex.order, lines: chosen, projectId: "6" });
     const crJson: any = await cr.json();
     assert.equal(cr.status, 200, JSON.stringify(crJson));
     assert.equal(crJson.orderId, "4242");
+    assert.equal(crJson.projectName, "Leasing Abholung");
 
     const o = posted[0];
     assert.equal(o.customerOrderNumber, "C0000000000000001");
     assert.equal(o.address.id, "777");
     assert.equal(o.documentAddress.name, "PEAC (Germany) GmbH");
     assert.deepEqual(o.deviatingShipToAddress, { name: "Erika Musterfrau", street: "Musterstraße 12", zipCode: "47058", city: "Duisburg", country: "DE" });
-    assert.deepEqual(o.tags.map((t: any) => t.title), ["Business Bike", "Leasing-Processed"]); // mit Versand -> keine Abholung
-    assert.equal(o.project, null);
+    assert.deepEqual(o.tags.map((t: any) => t.title), ["Business Bike", "Leasing-Processed"]);
+    assert.deepEqual(o.project, { id: "6" });
     const first = o.lineItems[0];
     assert.deepEqual(first.price, { net: { amount: (2499 / 1.19).toFixed(4), currency: "EUR" } });
     const discount = o.lineItems.at(-1);
@@ -135,7 +150,7 @@ async function endpoints() {
     assert.equal(o.lineItems.length, 5);
 
     // zweiter Versuch -> Dublette
-    assert.equal((await call("/leasing/create", { url, order: ex.order, lines: chosen })).status, 409);
+    assert.equal((await call("/leasing/create", { url, order: ex.order, lines: chosen, projectId: "6" })).status, 409);
     console.log("Endpunkte OK (Auftrag-Payload, Rabatt, Dubletten-Schutz, Auth)");
   } finally {
     server.close();

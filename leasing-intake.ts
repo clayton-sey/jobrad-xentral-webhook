@@ -13,7 +13,7 @@ import fs from "fs";
 import path from "path";
 import { parseBusinessBike, parseWithAI, ParseError } from "./leasing-parsers";
 import type { LeasingOrder, Portal } from "./leasing-parsers";
-import { getCatalog, mapOrder, checkOrder, round2, DISCOUNT_SKU, SHIPPING_SKU } from "./leasing-mapper";
+import { getCatalog, getProjects, mapOrder, checkOrder, round2, DISCOUNT_SKU } from "./leasing-mapper";
 import { XentralService } from "./xentral";
 
 interface Provider {
@@ -39,6 +39,7 @@ function findProvider(triggerTag: string): Provider | null {
 
 const xentral = () => new XentralService(process.env.XENTRAL_API_URL!, process.env.XENTRAL_API_TOKEN!);
 const catalog = () => getCatalog(process.env.XENTRAL_API_URL!, process.env.XENTRAL_API_TOKEN!);
+const projects = () => getProjects(process.env.XENTRAL_API_URL!, process.env.XENTRAL_API_TOKEN!);
 
 // ─── Middleware ─────────────────────────────────────────────────────
 
@@ -84,9 +85,19 @@ leasingRouter.post("/extract", async (req: Request, res: Response) => {
       ? parseBusinessBike(text, provider.triggerTag)
       : await parseWithAI(text, provider.triggerTag);
 
-    const products = await catalog();
+    const [products, projectList, existing] = await Promise.all([
+      catalog(),
+      projects(),
+      xentral().findSalesOrderByCustomerOrderNumber(order.portalReference),
+    ]);
     const lines = mapOrder(order, products);
-    const existing = await xentral().findSalesOrderByCustomerOrderNumber(order.portalReference);
+
+    // Nur wenn Versandkosten explizit im Portal stehen, "Leasing Versand" vorschlagen;
+    // ohne Versandkosten bewusst leer lassen (muss im Popup aktiv gewaehlt werden).
+    const hasShippingItem = lines.some(l => l.kind === "shipping");
+    const suggestedProject = hasShippingItem
+      ? projectList.find(p => /leasing.*versand/i.test(p.name) || p.keyName === "LEASING-VERSAND")?.id ?? null
+      : null;
 
     console.log(`[leasing] extract ${provider.triggerTag} ${order.portalReference} (existing=${existing})`);
     res.json({
@@ -94,6 +105,8 @@ leasingRouter.post("/extract", async (req: Request, res: Response) => {
       provider: { name: provider.triggerTag, discountPercent: provider.discountPercent, documentAddress: provider.documentAddress },
       lines,
       catalog: products,
+      projects: projectList,
+      suggestedProjectId: suggestedProject,
       warnings: checkOrder(order, provider.documentAddress),
       existing,
     });
@@ -106,11 +119,9 @@ leasingRouter.post("/extract", async (req: Request, res: Response) => {
 
 // ─── POST /leasing/create ───────────────────────────────────────────
 
-const PROJECT_ID_CLAYTON_SHOP = () => process.env.XENTRAL_PROJECT_ID_CLAYTON_SHOP || "5";
-
 leasingRouter.post("/create", async (req: Request, res: Response) => {
   try {
-    const { url, order, lines } = (req.body ?? {}) as { url: unknown; order: LeasingOrder; lines: any[] };
+    const { url, order, lines, projectId } = (req.body ?? {}) as { url: unknown; order: LeasingOrder; lines: any[]; projectId?: unknown };
     const portal = findPortal(url);
     if (!portal) { res.status(400).json({ error: "Unbekanntes Portal." }); return; }
     const provider = findProvider(portal.provider);
@@ -123,7 +134,13 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
     }
     if (!Array.isArray(lines) || lines.length === 0) { res.status(400).json({ error: "Keine Positionen." }); return; }
 
-    const products = await catalog();
+    const [products, projectList] = await Promise.all([catalog(), projects()]);
+    const selectedProject = typeof projectId === "string" ? projectList.find(p => p.id === projectId) : undefined;
+    if (!selectedProject) {
+      res.status(400).json({ error: "Bitte ein gültiges Xentral-Projekt auswählen (z. B. Leasing Versand oder Leasing Abholung)." });
+      return;
+    }
+
     const byId = new Map(products.map(p => [p.id, p]));
     for (const l of lines) {
       if (typeof l?.productId !== "string" || !byId.has(l.productId)) { res.status(400).json({ error: `Kein gültiger Artikel für „${l?.label}“.` }); return; }
@@ -146,9 +163,7 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
       lineItems.push({ productId: discountProduct.id, quantity: 1, price: -discount });
     }
 
-    const withShipping = lines.some(l => l.kind === "shipping" || byId.get(l.productId)?.number === SHIPPING_SKU);
     const tags = [provider.triggerTag, "Leasing-Processed"]; // Leasing-Processed -> leasing-agent fasst den Auftrag nicht nochmal an
-    if (!withShipping) tags.push("Abholung Hamburg");
 
     // Kunde suchen/anlegen
     const existingCustomer = await x.findCustomerByEmail(email);
@@ -165,14 +180,14 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
       customerId,
       lineItems,
       tags,
-      projectId: withShipping ? null : PROJECT_ID_CLAYTON_SHOP(),
+      projectId: selectedProject.id,
       customerOrderNumber: ref,
       documentAddress: provider.documentAddress,
       deviatingShipToAddress,
     });
 
-    console.log(`[leasing] created order ${created?.id} for ${provider.triggerTag} ${ref}`);
-    res.json({ ok: true, orderId: created?.id ?? null, customerId, grossTotal: round2(grossTotal - discount), discount, tags });
+    console.log(`[leasing] created order ${created?.id} for ${provider.triggerTag} ${ref} (project=${selectedProject.name})`);
+    res.json({ ok: true, orderId: created?.id ?? null, customerId, projectName: selectedProject.name, grossTotal: round2(grossTotal - discount), discount, tags });
   } catch (err: any) {
     console.error("[leasing] create error:", err);
     res.status(500).json({ error: err?.message ?? "Interner Fehler" });

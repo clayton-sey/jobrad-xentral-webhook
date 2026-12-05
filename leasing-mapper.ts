@@ -6,6 +6,7 @@ import { SkuMapper } from "./sku-mapper";
 import type { LeasingOrder, LeasingItem } from "./leasing-parsers";
 
 export interface CatalogProduct { id: string; number: string; name: string }
+export interface XentralProject { id: string; name: string; keyName: string }
 
 export interface MappedLine {
   kind: LeasingItem["kind"];
@@ -49,6 +50,27 @@ export async function getCatalog(xentralUrl: string, xentralToken: string): Prom
   if (products.length === 0) throw new Error("Xentral-Artikelliste ist leer – API-Zugang prüfen.");
   cache = { at: Date.now(), products };
   return products;
+}
+
+let projectCache: { at: number; projects: XentralProject[] } | null = null;
+
+export async function getProjects(xentralUrl: string, xentralToken: string): Promise<XentralProject[]> {
+  if (projectCache && Date.now() - projectCache.at < 10 * 60 * 1000) return projectCache.projects;
+  const res = await fetch(`${xentralUrl}/api/v1/projects?page[size]=50&page[number]=1`, {
+    headers: { Authorization: "Bearer " + xentralToken, Accept: "application/json" },
+  });
+  if (!res.ok) throw new Error(`Xentral-Projekte konnten nicht geladen werden (${res.status}).`);
+  const json: any = await res.json();
+  const all: XentralProject[] = (json.data ?? [])
+    .filter((p: any) => p?.id != null && p?.name)
+    .map((p: any) => ({ id: String(p.id), name: String(p.name), keyName: String(p.keyName ?? "") }));
+  // Leasing-Projekte nach vorne sortieren
+  const leasingFirst = [
+    ...all.filter(p => /leasing/i.test(p.name) || /leasing/i.test(p.keyName)),
+    ...all.filter(p => !(/leasing/i.test(p.name) || /leasing/i.test(p.keyName))),
+  ];
+  projectCache = { at: Date.now(), projects: leasingFirst };
+  return leasingFirst;
 }
 
 // ─── Matching ───────────────────────────────────────────────────────

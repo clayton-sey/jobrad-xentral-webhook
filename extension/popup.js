@@ -3,7 +3,7 @@
 // Alle Werte werden per textContent/DOM-Properties gerendert (kein innerHTML mit Portaldaten).
 
 const app = document.getElementById("app");
-let state = { settings: null, url: null, data: null, rows: [] };
+let state = { settings: null, url: null, data: null, projectId: "", rows: [] };
 
 document.getElementById("open-options").addEventListener("click", (e) => {
   e.preventDefault();
@@ -72,6 +72,7 @@ async function init() {
       func: () => document.body.innerText,
     });
     state.data = await api("/leasing/extract", { url: tab.url, text });
+    state.projectId = state.data.suggestedProjectId || "";
     state.rows = state.data.lines.map((l) => ({
       kind: l.kind,
       label: l.label,
@@ -102,14 +103,20 @@ function productSelect(row, catalog, onChange) {
 }
 
 function render() {
-  const { order, provider, catalog, warnings, existing } = state.data;
+  const { order, provider, catalog, projects = [], warnings, existing } = state.data;
   const c = order.customer;
   const a = c.address;
   const d = provider.documentAddress;
 
+  // Leasing-Projekte fuer die 1-Klick-Auswahl ("Leasing Versand" / "Leasing Abholung")
+  const leasingProjects = projects.filter((p) => /leasing/i.test(p.name) || /leasing/i.test(p.keyName));
+  const selectableProjects = leasingProjects.length > 0 ? leasingProjects : projects;
+
   // Statische Warnungen ohne die alte Summenwarnung (die wird unten live berechnet)
   const staticWarnings = (warnings || []).filter((w) => !w.startsWith("Summe der Positionen"));
 
+  const projectGroup = el("div", { class: "project-group" });
+  const projectNote = el("div", { class: "note", style: "margin-top:4px;display:none" }, "Bitte Projekt für die Lagerzuordnung wählen.");
   const linesBody = el("tbody");
   const subtotalCell = el("td", { class: "num" });
   const discountCell = el("td", { class: "num" });
@@ -117,10 +124,34 @@ function render() {
   const diffWarn = el("div", { class: "warn", style: "display:none" });
   const button = el("button", { class: "primary", onclick: () => create(button) }, "Auftrag in Xentral anlegen");
 
+  function renderProjectSelector() {
+    const missingProject = !state.projectId;
+    projectGroup.classList.toggle("missing", missingProject);
+    projectNote.style.display = missingProject ? "block" : "none";
+    projectGroup.replaceChildren(
+      ...selectableProjects.map((p) =>
+        el(
+          "button",
+          {
+            type: "button",
+            class: `seg-btn${state.projectId === p.id ? " active" : ""}`,
+            onclick: () => {
+              state.projectId = p.id;
+              renderProjectSelector();
+              recalculate();
+            },
+          },
+          p.name,
+        ),
+      ),
+    );
+  }
+
   function recalculate() {
     let grossSum = 0;
     let hasInvalidPrice = false;
     let hasMissingProduct = false;
+    const hasMissingProject = !state.projectId;
 
     for (const row of state.rows) {
       if (!row.productId) hasMissingProduct = true;
@@ -143,14 +174,16 @@ function render() {
       diffWarn.style.display = "none";
     }
 
-    button.disabled = existing || hasMissingProduct || hasInvalidPrice || state.rows.length === 0;
+    button.disabled = existing || hasMissingProject || hasMissingProduct || hasInvalidPrice || state.rows.length === 0;
     button.textContent = existing
       ? "Bereits in Xentral vorhanden"
-      : hasInvalidPrice
-        ? "Bitte gültige Preise eingeben"
-        : hasMissingProduct
-          ? "Bitte alle Artikel zuordnen"
-          : "Auftrag in Xentral anlegen";
+      : hasMissingProject
+        ? "Bitte Projekt auswählen"
+        : hasInvalidPrice
+          ? "Bitte gültige Preise eingeben"
+          : hasMissingProduct
+            ? "Bitte alle Artikel zuordnen"
+            : "Auftrag in Xentral anlegen";
   }
 
   function renderRows() {
@@ -245,6 +278,7 @@ function render() {
     "+ Position hinzufügen",
   );
 
+  renderProjectSelector();
   renderRows();
   recalculate();
 
@@ -253,6 +287,10 @@ function render() {
     el("div", { class: "muted" }, [order.bikeModel, order.color, order.wheelSize, order.handoverDate && `Übernahme ${order.handoverDate}`].filter(Boolean).join(" · ")),
     existing ? el("div", { class: "warn" }, "Dieser Vorgang existiert bereits in Xentral (Kundenbestellnummer).") : null,
     staticWarnings.map((w) => el("div", { class: "warn" }, w)),
+
+    el("h3", {}, "Projekt / Lagerzuordnung"),
+    projectGroup,
+    projectNote,
 
     el("h3", {}, "Kunde / Lieferadresse"),
     el("div", { class: "box" },
@@ -287,6 +325,7 @@ async function create(button) {
     const result = await api("/leasing/create", {
       url: state.url,
       order,
+      projectId: state.projectId,
       lines: state.rows.map((r) => ({
         kind: r.kind,
         label: r.label,
@@ -297,7 +336,8 @@ async function create(button) {
     });
     show(
       el("div", { class: "ok" }, `Auftrag angelegt${result.orderId ? ` (Xentral-ID ${result.orderId})` : ""}.`),
-      el("div", { class: "muted" }, `Vorgang ${order.portalReference} · ${eur(result.grossTotal)} · Tags: ${result.tags.join(", ")}`),
+      el("div", { class: "muted" }, `Vorgang ${order.portalReference} · ${eur(result.grossTotal)} · Projekt: ${result.projectName || state.projectId}`),
+      el("div", { class: "muted" }, `Tags: ${result.tags.join(", ")}`),
       el("p", { class: "muted" }, "Nicht vergessen: Übergabe im Portal dokumentieren."),
     );
   } catch (err) {

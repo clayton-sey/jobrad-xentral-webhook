@@ -18,6 +18,11 @@ td .cat { font-size: 11px; color: #888; }
 td .note { font-size: 11px; color: #a35a00; margin-top: 2px; }
 select { width: 100%; margin-top: 4px; font-size: 12px; padding: 3px; }
 select.missing { border: 2px solid #e0a000; }
+.project-group { display: flex; gap: 6px; padding: 3px; border-radius: 8px; border: 2px solid transparent; }
+.project-group.missing { border-color: #e0a000; background: #fffbf0; }
+button.seg-btn { flex: 1; margin: 0; padding: 8px 10px; border: 1px solid #d5d5d7; border-radius: 6px; background: #fff; color: #1d1d1f; font-size: 13px; font-weight: 500; cursor: pointer; transition: all .12s ease; }
+button.seg-btn:hover { border-color: #888; }
+button.seg-btn.active { background: #111; border-color: #111; color: #fff; font-weight: 600; }
 .price-wrap { display: inline-flex; align-items: center; gap: 4px; }
 input.price { width: 82px; padding: 4px 6px; font-size: 12.5px; text-align: right; border: 1px solid #ccc; border-radius: 4px; font-variant-numeric: tabular-nums; }
 input.price:focus { outline: none; border-color: #111; }
