@@ -108,4 +108,41 @@ export class XentralService {
     const json = await response.json();
     return json.data;
   }
+
+  /**
+   * Auftrag fuer Leasing-Portale (Business Bike, Bikeleasing, ...):
+   * Rechnungsadresse = Leasinggeber, Lieferadresse = Kunde aus dem Portal.
+   * Preisformat identisch zu createSalesOrder (Jobrad).
+   */
+  async createLeasingSalesOrder(opts: {
+    customerId: string;
+    lineItems: { productId: string; quantity: number; price: number }[];
+    tags: string[];
+    projectId: string | null;
+    customerOrderNumber: string;
+    documentAddress: any;
+    deviatingShipToAddress: any | null;
+  }) {
+    const payload = {
+      address: { id: opts.customerId },
+      tags: opts.tags.map(t => ({ title: t })),
+      project: opts.projectId ? { id: opts.projectId } : null,
+      documentAddress: opts.documentAddress,
+      deviatingShipToAddress: opts.deviatingShipToAddress,
+      customerOrderNumber: opts.customerOrderNumber,
+      lineItems: opts.lineItems.map(item => ({
+        product: { id: item.productId },
+        quantity: item.quantity,
+        price: item.price < 0
+          ? { net: { amount: (item.price / 1.19).toFixed(2), currency: "EUR" }, gross: { amount: item.price.toFixed(2), currency: "EUR" } }
+          : item.price
+      }))
+    };
+    const response = await this.request("/api/v3/salesOrders", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+    const json = await response.json();
+    return json.data;
+  }
 }

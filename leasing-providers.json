@@ -12,21 +12,21 @@
   },
   {
     "triggerTag": "Business Bike",
-    "discountPercent": 5,
+    "discountPercent": 6,
     "documentAddress": {
-      "name": "BusinessBike GmbH",
-      "street": "Nürnberger Str. 38",
-      "zipCode": "91413",
-      "city": "Neustadt an der Aisch",
+      "name": "PEAC (Germany) GmbH",
+      "street": "Postfach 10 32 05",
+      "zipCode": "20022",
+      "city": "Hamburg",
       "country": "DE"
     }
   },
   {
     "triggerTag": "Deutsche Dienstrad",
-    "discountPercent": 5,
+    "discountPercent": 3,
     "documentAddress": {
       "name": "DD Deutsche Dienstrad GmbH",
-      "street": "Straßburgstraße 32",
+      "street": "Straßburger Str. 32",
       "zipCode": "97424",
       "city": "Schweinfurt",
       "country": "DE"
@@ -34,7 +34,7 @@
   },
   {
     "triggerTag": "Mein-Dienstrad",
-    "discountPercent": 5,
+    "discountPercent": 6,
     "documentAddress": {
       "name": "Mein Dienstrad GmbH",
       "street": "Stau 123",
@@ -45,12 +45,12 @@
   },
   {
     "triggerTag": "Lease a Bike",
-    "discountPercent": 5,
+    "discountPercent": 7,
     "documentAddress": {
-      "name": "Lease a Bike Deutschland GmbH",
-      "street": "Mühlenstraße 28",
-      "zipCode": "49661",
-      "city": "Cloppenburg",
+      "name": "Grenke AG",
+      "street": "Neuer Markt 2",
+      "zipCode": "76532",
+      "city": "Baden-Baden",
       "country": "DE"
     }
   }

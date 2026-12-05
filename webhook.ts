@@ -4,11 +4,12 @@ import { SkuMapper } from './sku-mapper';
 import { XentralService } from './xentral';
 import { runLeasingAgent } from './leasing-agent';
 import { runProjectAgent } from './project-agent';
+import { leasingRouter } from './leasing-intake';
 
 dotenv.config();
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: '512kb' }));
 
 const JOBRAD_CLIENT_ID = process.env.JOBRAD_CLIENT_ID!;
 const JOBRAD_CLIENT_SECRET = process.env.JOBRAD_CLIENT_SECRET!;
@@ -85,6 +86,9 @@ app.post('/webhook/jobrad', async (req, res) => {
   syncJobradOrders();
   runLeasingAgent(); runProjectAgent(); // Asynchron im Hintergrund laufen lassen
 });
+
+// Leasing-Portale (Business Bike, ...) -> Chrome-Erweiterung "An Xentral senden"
+app.use('/leasing', leasingRouter);
 
 // Health-Check für Railway
 app.get('/', (req, res) => {

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <title>Clayton Leasing → Xentral – Einstellungen</title>
+  <link rel="stylesheet" href="popup.css" />
+  <style>body { width: auto; max-width: 480px; padding: 16px; }</style>
+</head>
+<body>
+  <h2>Einstellungen</h2>
+  <label for="serverUrl">Server-URL (jobrad-agent auf Railway)</label>
+  <input id="serverUrl" type="url" placeholder="https://jobrad-xentral-webhook-production.up.railway.app" />
+  <label for="apiKey">API-Schlüssel (LEASING_INTAKE_API_KEY)</label>
+  <input id="apiKey" type="password" />
+  <button id="save">Speichern</button>
+  <p id="status" class="muted"></p>
+  <script src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,317 @@
+/**
+ * Liest Leasing-Vorgaenge aus dem sichtbaren Seitentext der Haendlerportale aus.
+ *
+ * - BusinessBike: fester Parser (kein KI-Aufruf, keine Kundendaten an Dritte)
+ * - alle anderen Portale: KI-Auslesen ueber Gemini (GEMINI_API_KEY noetig)
+ *
+ * Welche Domain zu welchem Anbieter/Parser gehoert, steht in leasing-portals.json.
+ */
+
+export interface LeasingAddress {
+  name?: string;
+  street: string;
+  zipCode: string;
+  city: string;
+  country: string; // ISO-2, z.B. "DE"
+}
+
+export interface LeasingItem {
+  kind: "bike" | "accessory" | "shipping";
+  name: string;
+  category?: string;
+  gross: number;
+  quantity: number;
+}
+
+export interface LeasingOrder {
+  provider: string;        // = triggerTag in leasing-providers.json
+  portalReference: string; // Vorgangsnummer im Portal -> Xentral customerOrderNumber
+  bikeModel: string;
+  frameSize?: string;
+  wheelSize?: string;
+  color?: string;
+  modelYear?: string;
+  customer: {
+    salutation?: string;
+    firstName: string;
+    lastName: string;
+    email: string;
+    address: LeasingAddress | null;
+  };
+  items: LeasingItem[];
+  totalGross: number | null;
+  handoverDate?: string;
+  lessor?: { raw: string; address: LeasingAddress | null };
+}
+
+export interface Portal {
+  domain: string;
+  provider: string;
+  parser: "businessbike" | "ai";
+}
+
+export class ParseError extends Error {}
+
+// ─── Hilfsfunktionen ────────────────────────────────────────────────
+
+/** "2.676,00" -> 2676 ; liefert null wenn kein Betrag */
+export function parseGermanAmount(s: string): number | null {
+  const m = s.trim().match(/^(-?)(\d{1,3}(?:\.\d{3})+|\d+),(\d{2})$/);
+  if (!m) return null;
+  return parseFloat(`${m[1]}${m[2]!.replace(/\./g, "")}.${m[3]}`);
+}
+
+const COUNTRY_CODES: Record<string, string> = {
+  deutschland: "DE", germany: "DE",
+  österreich: "AT", oesterreich: "AT", austria: "AT",
+  schweiz: "CH", switzerland: "CH",
+  niederlande: "NL", netherlands: "NL",
+};
+
+const LEGAL_FORM = /^(.*?\b(?:GmbH(?:\s*&\s*Co\.?\s*KG)?|mbH|AG|KG|SE|e\.\s?K\.|UG(?:\s*\(haftungsbeschränkt\))?|Ltd\.?|B\.?V\.?))\s+(.+)$/i;
+
+/**
+ * "Prinz-Albrecht-Str. 9 47058 Duisburg Deutschland" -> Adresse.
+ * Mit withName=true wird ein Firmenname (bis zur Rechtsform) vorne abgetrennt.
+ */
+export function parseAddress(raw: string, withName = false): LeasingAddress | null {
+  let s = raw.replace(/\s+/g, " ").trim();
+  let country = "DE";
+  const cm = s.match(/\s(Deutschland|Germany|Österreich|Oesterreich|Austria|Schweiz|Switzerland|Niederlande|Netherlands)$/i);
+  if (cm) {
+    country = COUNTRY_CODES[cm[1]!.toLowerCase()] ?? "DE";
+    s = s.slice(0, cm.index).trim();
+  }
+  const m = s.match(/^(.*\S)\s+(\d{4,5})\s+(.+)$/);
+  if (!m) return null;
+  let street = m[1]!;
+  const zipCode = m[2]!;
+  const city = m[3]!.replace(/\s+-\s+.*$/, "").trim(); // "Hamburg - Hamburg" -> "Hamburg"
+
+  let name: string | undefined;
+  if (withName) {
+    const nm = street.match(LEGAL_FORM);
+    if (nm) {
+      name = nm[1]!.trim();
+      street = nm[2]!.trim();
+    }
+  }
+  return { ...(name ? { name } : {}), street, zipCode, city, country };
+}
+
+function splitName(full: string) {
+  const tokens = full.replace(/\s+/g, " ").trim().split(" ");
+  let salutation: string | undefined;
+  if (/^(frau|herr|divers)$/i.test(tokens[0] ?? "")) salutation = tokens.shift();
+  const firstName = tokens.shift() ?? "";
+  const lastName = tokens.join(" ") || "Unbekannt";
+  return { ...(salutation ? { salutation } : {}), firstName, lastName };
+}
+
+// ─── BusinessBike ───────────────────────────────────────────────────
+
+/** Feste Ueberschriften/Labels der BusinessBike-Detailseite (dealer.businessbike.de/bike-detail/...) */
+const BB_LABELS = new Set([
+  "Bike-Daten", "Typ", "Rahmennummer", "Rahmengröße", "Rahmenhöhe", "Größe", "Modelljahr", "Laufradgröße",
+  "Farbe", "Rahmenmaterial", "Preise", "UVP (€)", "Bruttoverkaufspreis (€)", "Details des Nutzers",
+  "E-Mail", "Adresse", "Aktionen", "Übergabe dokumentieren", "Leasing", "Übernahmedatum",
+  "Leasinggeber", "Versicherer",
+]);
+
+export function parseBusinessBike(text: string, provider: string): LeasingOrder {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+  const valueLines = (label: string): string[] => {
+    const i = lines.indexOf(label);
+    if (i < 0) return [];
+    const out: string[] = [];
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j]!;
+      if (BB_LABELS.has(l) || l.startsWith("©")) break;
+      out.push(l);
+    }
+    return out;
+  };
+  const single = (label: string) => valueLines(label)[0];
+  const multi = (label: string) => valueLines(label).join(" ") || undefined;
+
+  // Vorgangsnummer, z.B. C0337730001173237 ; Modell steht direkt darueber
+  const refIdx = lines.findIndex(l => /^[A-Z]\d{10,}$/.test(l));
+  if (refIdx < 1) throw new ParseError("Keine Vorgangsnummer gefunden – ist die Bike-Detailseite geöffnet?");
+  const portalReference = lines[refIdx]!;
+  const bikeModel = lines[refIdx - 1]!;
+
+  // Kunde: Name steht direkt vor "E-Mail"
+  const emailIdx = lines.indexOf("E-Mail");
+  const email = single("E-Mail") ?? "";
+  if (emailIdx < 1 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new ParseError("Keine gültige Kunden-E-Mail gefunden.");
+  }
+  const name = splitName(lines[emailIdx - 1]!);
+  const addressRaw = multi("Adresse");
+
+  // Preise: Block zwischen "Bruttoverkaufspreis (€)" und "Details des Nutzers"
+  // Aufbau: <Label> <UVP> <Brutto>  bzw. <Kategorie> ohne Betraege
+  let start = lines.indexOf("Bruttoverkaufspreis (€)");
+  if (start < 0) start = lines.indexOf("Preise");
+  const end = lines.indexOf("Details des Nutzers", start + 1);
+  if (start < 0 || end < 0) throw new ParseError("Preisblock nicht gefunden.");
+  const priceLines = lines.slice(start + 1, end);
+
+  const items: LeasingItem[] = [];
+  let totalGross: number | null = null;
+  let category: string | undefined;
+  for (let i = 0; i < priceLines.length; i++) {
+    const label = priceLines[i]!;
+    if (parseGermanAmount(label) !== null) continue;
+    const a = priceLines[i + 1] !== undefined ? parseGermanAmount(priceLines[i + 1]!) : null;
+    if (a === null) { category = label; continue; } // Kategorie-Ueberschrift (Zubehör, Schlösser, ...)
+    const b = priceLines[i + 2] !== undefined ? parseGermanAmount(priceLines[i + 2]!) : null;
+    const gross = b ?? a; // zweite Spalte = Bruttoverkaufspreis
+    i += b !== null ? 2 : 1;
+
+    if (/^gesamtpreis$/i.test(label)) totalGross = gross;
+    else if (/^bike$/i.test(label)) items.push({ kind: "bike", name: bikeModel, gross, quantity: 1 });
+    else if (/versand/i.test(label)) items.push({ kind: "shipping", name: label, ...(category ? { category } : {}), gross, quantity: 1 });
+    else items.push({ kind: "accessory", name: label, ...(category ? { category } : {}), gross, quantity: 1 });
+  }
+  if (!items.some(i => i.kind === "bike")) throw new ParseError("Kein Bike-Preis gefunden.");
+
+  const lessorRaw = multi("Leasinggeber");
+  const frameSize = single("Rahmengröße") ?? single("Rahmenhöhe") ?? single("Größe");
+  const wheelSize = single("Laufradgröße");
+  const color = single("Farbe");
+  const modelYear = single("Modelljahr");
+  const handoverDate = single("Übernahmedatum");
+
+  return {
+    provider,
+    portalReference,
+    bikeModel,
+    ...(frameSize ? { frameSize } : {}),
+    ...(wheelSize ? { wheelSize } : {}),
+    ...(color ? { color } : {}),
+    ...(modelYear ? { modelYear } : {}),
+    customer: { ...name, email, address: addressRaw ? parseAddress(addressRaw) : null },
+    items,
+    totalGross,
+    ...(handoverDate ? { handoverDate } : {}),
+    ...(lessorRaw ? { lessor: { raw: lessorRaw, address: parseAddress(lessorRaw, true) } } : {}),
+  };
+}
+
+// ─── KI-Fallback (Gemini) fuer alle anderen Portale ─────────────────
+
+const AI_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    portalReference: { type: "STRING", description: "Vorgangs-/Auftrags-/Bestellnummer des Portals" },
+    bikeModel: { type: "STRING" },
+    frameSize: { type: "STRING", nullable: true, description: "Rahmengröße/Rahmenhöhe, z.B. M, L, 54, 60" },
+    wheelSize: { type: "STRING", nullable: true },
+    color: { type: "STRING", nullable: true },
+    modelYear: { type: "STRING", nullable: true },
+    customerSalutation: { type: "STRING", nullable: true },
+    customerFirstName: { type: "STRING" },
+    customerLastName: { type: "STRING" },
+    customerEmail: { type: "STRING" },
+    customerStreet: { type: "STRING", nullable: true },
+    customerZip: { type: "STRING", nullable: true },
+    customerCity: { type: "STRING", nullable: true },
+    customerCountry: { type: "STRING", nullable: true, description: "ISO-3166 Alpha-2, z.B. DE" },
+    items: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          kind: { type: "STRING", enum: ["bike", "accessory", "shipping"] },
+          name: { type: "STRING" },
+          category: { type: "STRING", nullable: true },
+          gross: { type: "NUMBER", description: "Brutto-Verkaufspreis in EUR (nicht UVP)" },
+          quantity: { type: "INTEGER" },
+        },
+        required: ["kind", "name", "gross", "quantity"],
+      },
+    },
+    totalGross: { type: "NUMBER", nullable: true },
+    handoverDate: { type: "STRING", nullable: true },
+    lessorName: { type: "STRING", nullable: true, description: "Leasinggeber / Rechnungsempfänger" },
+    lessorStreet: { type: "STRING", nullable: true },
+    lessorZip: { type: "STRING", nullable: true },
+    lessorCity: { type: "STRING", nullable: true },
+    lessorCountry: { type: "STRING", nullable: true },
+  },
+  required: ["portalReference", "bikeModel", "customerFirstName", "customerLastName", "customerEmail", "items"],
+};
+
+const AI_PROMPT = `Du bekommst den sichtbaren Text einer Vorgangsseite aus einem Dienstrad-Leasingportal eines Fahrradhändlers.
+Extrahiere die Auftragsdaten exakt so, wie sie auf der Seite stehen. Erfinde nichts; fehlende Werte sind null.
+- items: das Fahrrad (kind=bike), jedes Zubehörteil einzeln (kind=accessory) und Versandkosten (kind=shipping).
+- gross ist immer der Brutto-VERKAUFSpreis in EUR als Zahl (nicht die UVP), deutsche Zahlenformate umrechnen.
+- Leasinggesellschaft/Rechnungsempfänger in lessor*-Feldern.
+
+SEITENTEXT:
+`;
+
+const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+
+export async function parseWithAI(text: string, provider: string): Promise<LeasingOrder> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) throw new ParseError("Für dieses Portal ist KI-Auslesen nötig, aber GEMINI_API_KEY ist nicht gesetzt.");
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: AI_PROMPT + text.slice(0, 30000) }] }],
+      generationConfig: { responseMimeType: "application/json", responseSchema: AI_SCHEMA, temperature: 0 },
+    }),
+  });
+  if (!res.ok) throw new Error(`Gemini-Fehler ${res.status}: ${await res.text()}`);
+  const json: any = await res.json();
+  const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!raw) throw new ParseError("KI hat keine Daten geliefert.");
+  const d: any = JSON.parse(raw);
+
+  const items: LeasingItem[] = (Array.isArray(d.items) ? d.items : [])
+    .filter((i: any) => s(i?.name) && typeof i?.gross === "number")
+    .map((i: any) => ({
+      kind: ["bike", "accessory", "shipping"].includes(i.kind) ? i.kind : "accessory",
+      name: i.name.trim(),
+      ...(s(i.category) ? { category: s(i.category)! } : {}),
+      gross: i.gross,
+      quantity: Number.isInteger(i.quantity) && i.quantity > 0 ? i.quantity : 1,
+    }));
+
+  const portalReference = s(d.portalReference);
+  const email = s(d.customerEmail);
+  if (!portalReference) throw new ParseError("KI hat keine Vorgangsnummer gefunden.");
+  if (!email) throw new ParseError("KI hat keine Kunden-E-Mail gefunden.");
+  if (!items.some(i => i.kind === "bike")) throw new ParseError("KI hat kein Bike gefunden.");
+
+  const addr = (street: unknown, zip: unknown, city: unknown, country: unknown, name?: unknown): LeasingAddress | null =>
+    s(street) && s(zip) && s(city)
+      ? { ...(s(name) ? { name: s(name)! } : {}), street: s(street)!, zipCode: s(zip)!, city: s(city)!, country: (s(country) ?? "DE").toUpperCase().slice(0, 2) }
+      : null;
+
+  const lessorAddress = addr(d.lessorStreet, d.lessorZip, d.lessorCity, d.lessorCountry, d.lessorName);
+  const optional = { frameSize: s(d.frameSize), wheelSize: s(d.wheelSize), color: s(d.color), modelYear: s(d.modelYear), handoverDate: s(d.handoverDate) };
+
+  return {
+    provider,
+    portalReference,
+    bikeModel: s(d.bikeModel) ?? items.find(i => i.kind === "bike")!.name,
+    ...Object.fromEntries(Object.entries(optional).filter(([, v]) => v)),
+    customer: {
+      ...(s(d.customerSalutation) ? { salutation: s(d.customerSalutation)! } : {}),
+      firstName: s(d.customerFirstName) ?? "",
+      lastName: s(d.customerLastName) ?? "Unbekannt",
+      email,
+      address: addr(d.customerStreet, d.customerZip, d.customerCity, d.customerCountry),
+    },
+    items,
+    totalGross: typeof d.totalGross === "number" ? d.totalGross : null,
+    ...(s(d.lessorName) ? { lessor: { raw: [d.lessorName, d.lessorStreet, d.lessorZip, d.lessorCity].filter(Boolean).join(" "), address: lessorAddress } } : {}),
+  };
+}
