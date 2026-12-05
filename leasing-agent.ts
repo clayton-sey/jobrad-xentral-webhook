@@ -80,8 +80,7 @@ export async function runLeasingAgent() {
             product: { id: discountProductId },
             quantity: 1,
             price: {
-              net: { amount: (-netDiscount).toFixed(2), currency: "EUR" },
-              gross: { amount: (-discountAmount).toFixed(2), currency: "EUR" }
+              net: { amount: (-netDiscount).toFixed(4), currency: "EUR" }
             }
           })
         });

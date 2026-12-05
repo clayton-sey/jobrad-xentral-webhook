@@ -35,7 +35,7 @@ function parsePriceInput(raw) {
   return Number.isFinite(n) && n >= 0 ? round2(n) : NaN;
 }
 
-const show = (...nodes) => app.replaceChildren(...nodes);
+const show = (...nodes) => app.replaceChildren(...nodes.flat().filter(Boolean));
 const message = (text, cls = "muted") => show(el("p", { class: cls }, text));
 
 async function api(path, body) {

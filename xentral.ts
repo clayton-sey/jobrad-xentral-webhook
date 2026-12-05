@@ -97,7 +97,9 @@ export class XentralService {
       lineItems: lineItems.map(item => ({
         product: { id: item.productId },
         quantity: item.quantity,
-        price: typeof item.price === "number" && item.price < 0 ? { net: { amount: (item.price / 1.19).toFixed(2), currency: "EUR" }, gross: { amount: item.price.toFixed(2), currency: "EUR" } } : item.price
+        price: typeof item.price === "number"
+          ? { net: { amount: (item.price / 1.19).toFixed(4), currency: "EUR" } }
+          : item.price
       }))
     };
     // V3 NextGen API
@@ -134,8 +136,7 @@ export class XentralService {
         product: { id: item.productId },
         quantity: item.quantity,
         price: {
-          net: { amount: (item.price / 1.19).toFixed(2), currency: "EUR" },
-          gross: { amount: item.price.toFixed(2), currency: "EUR" }
+          net: { amount: (item.price / 1.19).toFixed(4), currency: "EUR" }
         }
       }))
     };

@@ -128,9 +128,10 @@ async function endpoints() {
     assert.deepEqual(o.tags.map((t: any) => t.title), ["Business Bike", "Leasing-Processed"]); // mit Versand -> keine Abholung
     assert.equal(o.project, null);
     const first = o.lineItems[0];
-    assert.deepEqual(first.price, { net: { amount: (2499 / 1.19).toFixed(2), currency: "EUR" }, gross: { amount: "2499.00", currency: "EUR" } });
+    assert.deepEqual(first.price, { net: { amount: (2499 / 1.19).toFixed(4), currency: "EUR" } });
     const discount = o.lineItems.at(-1);
-    assert.equal(discount.price.gross.amount, "-160.56"); // 6 % von 2676
+    assert.equal(discount.price.net.amount, (-160.56 / 1.19).toFixed(4)); // 6 % von 2676 (netto)
+    assert.equal(discount.price.gross, undefined); // kein gross ohne XGL Tax Engine
     assert.equal(o.lineItems.length, 5);
 
     // zweiter Versuch -> Dublette
