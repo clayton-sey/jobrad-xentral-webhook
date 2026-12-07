@@ -1,5 +1,5 @@
 [
-  { "domain": "dealer.businessbike.de", "provider": "Business Bike", "parser": "businessbike" },
+  { "domain": "dealer.businessbike.de", "provider": "Business Bike", "parser": "ai" },
   { "domain": "businessbike.de", "provider": "Business Bike", "parser": "ai" },
   { "domain": "jobrad.org", "provider": "Jobrad", "parser": "ai" },
   { "domain": "bikeleasing.de", "provider": "Bikeleasing.de", "parser": "ai" },

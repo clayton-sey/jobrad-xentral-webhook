@@ -87,10 +87,17 @@ const LEGAL_FORM = /^(.*?\b(?:GmbH(?:\s*&\s*Co\.?\s*KG)?|mbH|AG|KG|SE|e\.\s?K\.|
 export function parseAddress(raw: string, withName = false): LeasingAddress | null {
   let s = raw.replace(/\s+/g, " ").trim();
   let country = "DE";
-  const cm = s.match(/\s(Deutschland|Germany|Österreich|Oesterreich|Austria|Schweiz|Switzerland|Niederlande|Netherlands)$/i);
-  if (cm) {
-    country = COUNTRY_CODES[cm[1]!.toLowerCase()] ?? "DE";
-    s = s.slice(0, cm.index).trim();
+  // Schneide am ersten Vorkommen eines Landesnamens nach einer PLZ ab (verhindert Mitlesen folgender Seiten-Boxen wie "Verträge und Dokumente")
+  const cmAfterZip = s.match(/^(.+?\b\d{4,5}\s+\S(?:.*?\S)?)\s+(Deutschland|Germany|Österreich|Oesterreich|Austria|Schweiz|Switzerland|Niederlande|Netherlands)\b.*$/i);
+  if (cmAfterZip) {
+    s = cmAfterZip[1]!.trim();
+    country = COUNTRY_CODES[cmAfterZip[2]!.toLowerCase()] ?? "DE";
+  } else {
+    const cm = s.match(/\s(Deutschland|Germany|Österreich|Oesterreich|Austria|Schweiz|Switzerland|Niederlande|Netherlands)$/i);
+    if (cm) {
+      country = COUNTRY_CODES[cm[1]!.toLowerCase()] ?? "DE";
+      s = s.slice(0, cm.index).trim();
+    }
   }
   const m = s.match(/^(.*\S)\s+(\d{4,5})\s+(.+)$/);
   if (!m) return null;
@@ -124,7 +131,8 @@ function splitName(full: string) {
 const BB_LABELS = new Set([
   "Bike-Daten", "Typ", "Rahmennummer", "Rahmengröße", "Rahmenhöhe", "Größe", "Modelljahr", "Laufradgröße",
   "Farbe", "Rahmenmaterial", "Preise", "UVP (€)", "Bruttoverkaufspreis (€)", "Details des Nutzers",
-  "E-Mail", "Adresse", "Aktionen", "Übergabe dokumentieren", "Leasing", "Übernahmedatum",
+  "E-Mail", "Adresse", "Aktionen", "Übergabe dokumentieren", "Verträge und Dokumente", "Leasingrechnung",
+  "Service", "Serviceauswahl", "Servicezeitraum", "Leasing", "Übernahmedatum", "Leasingbeginn", "Leasingende",
   "Leasinggeber", "Versicherer",
 ]);
 

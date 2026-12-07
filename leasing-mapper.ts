@@ -100,13 +100,21 @@ function topCandidates(label: string, catalog: CatalogProduct[], n = 5): Catalog
 const SIZE_WORDS: Record<string, string> = { s: "small", m: "medium", l: "large", xl: "xlarge" };
 
 function matchBike(order: LeasingOrder, catalog: CatalogProduct[]) {
-  const model = order.bikeModel.replace(/^Clayton Bikes\s+/i, "").trim();
-  const nm = norm(model);
+  // Falls Rahmengroesse im Modellnamen steckt, z.B. "Clayton Bikes Clayton O2 - Active (60)" -> Groesse "60" abtrennen
+  let rawModel = order.bikeModel.replace(/^Clayton Bikes\s+/i, "").trim();
+  let embeddedSize: string | undefined;
+  const sizeInModel = rawModel.match(/^(.*?)\s*[-–]?\s*\((\d{2}|S|M|L|XL)\)\s*$/i);
+  if (sizeInModel) {
+    rawModel = sizeInModel[1]!.trim();
+    embeddedSize = sizeInModel[2]!;
+  }
+  const effectiveSize = order.frameSize ?? embeddedSize;
+  const nm = norm(rawModel);
   const variants = catalog.filter(p => norm(p.name).startsWith(nm) && norm(p.name) !== nm);
 
   if (variants.length > 0) {
-    if (order.frameSize) {
-      const fs = order.frameSize.trim().toLowerCase();
+    if (effectiveSize) {
+      const fs = effectiveSize.trim().toLowerCase();
       const wanted = [SIZE_WORDS[fs], fs.replace(/\s*cm$/, "")].filter(Boolean) as string[];
       const hit = variants.filter(v => wanted.some(w => new RegExp(`\\b${w}\\b|\\(${w}\\)`, "i").test(v.name)));
       if (hit.length === 1) return { productId: hit[0]!.id, candidates: variants };
@@ -115,14 +123,14 @@ function matchBike(order: LeasingOrder, catalog: CatalogProduct[]) {
     return {
       productId: null,
       candidates: variants,
-      note: order.frameSize
-        ? `Rahmengröße „${order.frameSize}“ nicht eindeutig – bitte auswählen.`
+      note: effectiveSize
+        ? `Rahmengröße „${effectiveSize}“ nicht eindeutig – bitte auswählen.`
         : "Rahmengröße steht nicht im Portal – bitte Variante auswählen.",
     };
   }
   const exact = catalog.find(p => norm(p.name) === nm);
   if (exact) return { productId: exact.id, candidates: [exact] };
-  return { productId: null, candidates: topCandidates(model, catalog), note: "Modell nicht gefunden – bitte auswählen." };
+  return { productId: null, candidates: topCandidates(rawModel, catalog), note: "Modell nicht gefunden – bitte auswählen." };
 }
 
 function matchAccessory(label: string, catalog: CatalogProduct[]) {

@@ -41,6 +41,8 @@ assert.deepEqual(order.items.map(i => [i.kind, i.name, i.category ?? null, i.gro
 assert.deepEqual(order.lessor?.address, { name: "PEAC (Germany) GmbH", street: "Gertrudenstraße 2", zipCode: "20095", city: "Hamburg", country: "DE" });
 assert.deepEqual(parseAddress("Bikeleasing-Service GmbH & Co. KG Ernst-August-Straße 1-2 37170 Uslar", true),
   { name: "Bikeleasing-Service GmbH & Co. KG", street: "Ernst-August-Straße 1-2", zipCode: "37170", city: "Uslar", country: "DE" });
+assert.deepEqual(parseAddress("Alte Herrenhäuser Straße 19 30419 Hannover Deutschland Verträge und Dokumente Leasingrechnung"),
+  { street: "Alte Herrenhäuser Straße 19", zipCode: "30419", city: "Hannover", country: "DE" });
 assert.throws(() => parseBusinessBike("Dashboard\nirgendwas", "Business Bike"), /Vorgangsnummer/);
 
 // ─── Mapping ─────────────────────────────────────────────────────────
@@ -55,6 +57,7 @@ assert.match(bike.note!, /Rahmengröße/);
 
 assert.equal(mapOrder({ ...order, frameSize: "M" }, products)[0]!.productId && nameOf(mapOrder({ ...order, frameSize: "M" }, products)[0]!.productId), "Clayton O2 - Active - Medium (54)");
 assert.equal(nameOf(mapOrder({ ...order, frameSize: "60" }, products)[0]!.productId), "Clayton O2 - Active - Large (60)");
+assert.equal(nameOf(mapOrder({ ...order, bikeModel: "Clayton Bikes Clayton O2 - Active (60)" }, products)[0]!.productId), "Clayton O2 - Active - Large (60)");
 
 assert.equal(nameOf(byLabel("Frontgepäckträger").productId), "Front Gepäckträger");
 assert.equal(nameOf(byLabel("Versand").productId), "Versand");

@@ -63,7 +63,8 @@ function isVersandProject() {
   return !(/abholung/i.test(p.name) || /abholung/i.test(p.keyName));
 }
 
-const show = (...nodes) => app.replaceChildren(...nodes.flat().filter(Boolean));
+const setChildren = (target, ...nodes) => target.replaceChildren(...nodes.flat().filter(Boolean));
+const show = (...nodes) => setChildren(app, ...nodes);
 const message = (text, cls = "muted") => show(el("p", { class: cls }, text));
 
 async function api(path, body) {
@@ -459,14 +460,15 @@ function render() {
           })
         : null;
 
-    providerBox.replaceChildren(providerSelect, customInput);
+    setChildren(providerBox, providerSelect, customInput);
 
     const d = state.docAddress;
     const differsFromPortal =
       portalLessor?.name && portalLessor?.zipCode && (portalLessor.zipCode !== d.zipCode || portalLessor.name !== d.name);
 
     if (!state.editingAddress && isValidDocAddress(d)) {
-      lessorBox.replaceChildren(
+      setChildren(
+        lessorBox,
         el("div", {}, `${d.name}, ${d.street}, ${d.zipCode} ${d.city}`),
         differsFromPortal
           ? el(
@@ -610,7 +612,8 @@ function render() {
       );
     }
 
-    customerBox.replaceChildren(
+    setChildren(
+      customerBox,
       el("div", {}, [c.salutation, c.firstName, c.lastName].filter(Boolean).join(" ")),
       emailNode,
       addrNode,

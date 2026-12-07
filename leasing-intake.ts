@@ -127,18 +127,27 @@ leasingRouter.post("/extract", async (req: Request, res: Response) => {
     const cacheKey = crypto.createHash("sha256").update(`${url}\n${text}`).digest("hex");
     const cached = getCachedExtract(cacheKey);
 
+    const isBusinessBikeHost = /(^|\.)businessbike\.de$/i.test(new URL(url).hostname);
+
     let order: LeasingOrder;
     let lines;
     if (cached) {
       order = structuredClone(cached.order);
       lines = structuredClone(cached.lines);
-    } else if (portal?.parser === "businessbike") {
-      order = parseBusinessBike(text, portal.provider);
+    } else if (portal?.parser === "businessbike" || (isBusinessBikeHost && !process.env.GEMINI_API_KEY)) {
+      order = parseBusinessBike(text, portal?.provider ?? "Business Bike");
       lines = await aiMatchUnresolvedAccessories(mapOrder(order, products), products);
       setCachedExtract(cacheKey, order, lines);
     } else {
-      order = await parseWithAI(text, portal?.provider ?? "", products);
-      lines = mapOrder(order, products);
+      try {
+        order = await parseWithAI(text, portal?.provider ?? "", products);
+        lines = mapOrder(order, products);
+      } catch (aiErr) {
+        if (!isBusinessBikeHost) throw aiErr;
+        console.warn("[leasing] AI failed on BusinessBike, falling back to deterministic parser:", aiErr);
+        order = parseBusinessBike(text, portal?.provider ?? "Business Bike");
+        lines = mapOrder(order, products);
+      }
       setCachedExtract(cacheKey, order, lines);
     }
 
