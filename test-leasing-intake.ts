@@ -196,6 +196,7 @@ async function endpoints() {
     const o = posted[0];
     assert.equal(o.customerOrderNumber, "C0000000000000001");
     assert.equal(o.internalDesignation, "Erika Musterfrau");
+    assert.equal(o.bodyOutroduction, "Keine Rechnung im Sinne des § 14 UStG. Die Abrechnung erfolgt durch Gutschrift des Leasinggebers.");
     assert.equal(o.address.id, "777");
     assert.equal(o.documentAddress.name, "PEAC (Germany) GmbH");
     assert.deepEqual(o.deviatingShipToAddress, { name: "Erika Musterfrau", street: "Musterstraße 12", zipCode: "47058", city: "Duisburg", country: "DE" });
@@ -236,6 +237,7 @@ async function endpoints() {
     const jrPosted = posted[1];
     assert.equal(jrPosted.customerOrderNumber, "FHA-9999999");
     assert.equal(jrPosted.internalDesignation, "Max Mustermann");
+    assert.equal(jrPosted.bodyOutroduction, "Keine Rechnung im Sinne des § 14 UStG. Die Abrechnung erfolgt durch Gutschrift des Leasinggebers.");
     assert.equal(jrPosted.documentAddress.name, "JobRad GmbH");
     assert.deepEqual(jrPosted.deviatingShipToAddress, { name: "Max Mustermann", country: "DE" });
     assert.deepEqual(jrPosted.tags.map((t: any) => t.title), ["Jobrad", "Lieferadresse klären"]);

@@ -181,6 +181,7 @@ leasingRouter.post("/extract", async (req: Request, res: Response) => {
 });
 
 export const CLARIFY_ADDRESS_TAG = "Lieferadresse klären";
+export const LEASING_FREITEXT = "Keine Rechnung im Sinne des § 14 UStG. Die Abrechnung erfolgt durch Gutschrift des Leasinggebers.";
 
 // ─── POST /leasing/create ───────────────────────────────────────────
 
@@ -300,6 +301,8 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
         }
       : { name: customerFullName, country: "DE" };
 
+    const isLeasingProject = /leasing/i.test(selectedProject.name) || /leasing/i.test(selectedProject.keyName);
+
     const created = await x.createLeasingSalesOrder({
       customerId,
       lineItems,
@@ -307,6 +310,7 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
       projectId: selectedProject.id,
       customerOrderNumber: ref,
       internalDesignation: customerFullName,
+      bodyOutroduction: isLeasingProject ? LEASING_FREITEXT : null,
       documentAddress: cleanDocAddress,
       deviatingShipToAddress,
     });
