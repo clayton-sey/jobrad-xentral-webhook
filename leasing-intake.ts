@@ -149,16 +149,19 @@ leasingRouter.post("/extract", async (req: Request, res: Response) => {
   }
 });
 
+export const CLARIFY_ADDRESS_TAG = "Lieferadresse klären";
+
 // ─── POST /leasing/create ───────────────────────────────────────────
 
 leasingRouter.post("/create", async (req: Request, res: Response) => {
   try {
-    const { url, order, lines, projectId, providerConfig } = (req.body ?? {}) as {
+    const { url, order, lines, projectId, providerConfig, clarifyShippingAddress } = (req.body ?? {}) as {
       url: unknown;
       order: LeasingOrder;
       lines: any[];
       projectId?: unknown;
       providerConfig?: { name?: unknown; discountPercent?: unknown; documentAddress?: any };
+      clarifyShippingAddress?: unknown;
     };
 
     const providers = loadProviders();
@@ -225,7 +228,14 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
       lineItems.push({ productId: discountProduct.id, quantity: 1, price: -discount });
     }
 
+    const isAbholung = /abholung/i.test(selectedProject.name) || /abholung/i.test(selectedProject.keyName);
+    const a = order.customer.address;
+    const hasFullShipAddress = Boolean(a?.street?.trim() && a?.zipCode?.trim() && a?.city?.trim());
+    // Bei Versand ohne gueltige Lieferadresse oder wenn explizit markiert -> Tag "Lieferadresse klären"
+    const needsAddressClarification = !isAbholung && (Boolean(clarifyShippingAddress) || !hasFullShipAddress);
+
     const tags = [providerName];
+    if (needsAddressClarification) tags.push(CLARIFY_ADDRESS_TAG);
 
     // Kunde suchen/anlegen
     const existingCustomer = await x.findCustomerByEmail(email);
@@ -234,10 +244,17 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
       : await x.createCustomer(order.customer.firstName || "Unbekannt", order.customer.lastName || "Unbekannt", email);
 
     const customerFullName = `${order.customer.firstName ?? ""} ${order.customer.lastName ?? ""}`.trim() || "Kunde";
-    const a = order.customer.address;
-    const deviatingShipToAddress = a
-      ? { name: customerFullName, street: a.street, zipCode: a.zipCode, city: a.city, country: a.country }
-      : null;
+    // Wichtig: Auch ohne Strasse/PLZ/Ort immer customerFullName setzen, damit Xentral niemals
+    // die Rechnungsadresse der Leasingbank (z.B. JobRad Postfach) als Lieferadresse nutzt.
+    const deviatingShipToAddress = hasFullShipAddress && a
+      ? {
+          name: customerFullName,
+          street: a.street.trim(),
+          zipCode: a.zipCode.trim(),
+          city: a.city.trim(),
+          country: (a.country || "DE").trim().toUpperCase().slice(0, 2),
+        }
+      : { name: customerFullName, country: "DE" };
 
     const created = await x.createLeasingSalesOrder({
       customerId,

@@ -199,9 +199,10 @@ async function endpoints() {
 
     const jrCr = await call("/leasing/create", {
       url: jrUrl,
-      order: jrEx.order,
+      order: { ...jrEx.order, customer: { ...jrEx.order.customer, address: null } }, // keine Lieferadresse im Portal -> automatisch "Lieferadresse klären"
       lines: jrEx.lines,
-      projectId: "7",
+      projectId: "7", // Leasing Versand
+      clarifyShippingAddress: true,
       providerConfig: jrEx.provider,
     });
     assert.equal(jrCr.status, 200);
@@ -209,7 +210,8 @@ async function endpoints() {
     assert.equal(jrPosted.customerOrderNumber, "FHA-9999999");
     assert.equal(jrPosted.internalDesignation, "Max Mustermann");
     assert.equal(jrPosted.documentAddress.name, "JobRad GmbH");
-    assert.deepEqual(jrPosted.tags.map((t: any) => t.title), ["Jobrad"]);
+    assert.deepEqual(jrPosted.deviatingShipToAddress, { name: "Max Mustermann", country: "DE" });
+    assert.deepEqual(jrPosted.tags.map((t: any) => t.title), ["Jobrad", "Lieferadresse klären"]);
     assert.deepEqual(jrPosted.project, { id: "7" });
     assert.equal(jrPosted.lineItems.at(-1).price.net.amount, (-round2(2638 * 0.07) / 1.19).toFixed(4));
 

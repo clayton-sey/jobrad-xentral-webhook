@@ -1,6 +1,6 @@
 // Popup: liest den sichtbaren Text des aktiven Portal-Tabs (alle Leasinganbieter inkl. Jobrad),
-// zeigt eine editierbare Vorschau inkl. KI-Artikel-Mapping, Projektauswahl & Live-Neuberechnung
-// und legt nach Bestaetigung den Auftrag in Xentral an.
+// zeigt eine editierbare Vorschau inkl. KI-Artikel-Mapping, Projektauswahl, Lieferadressen-Status
+// & Live-Neuberechnung und legt nach Bestaetigung den Auftrag in Xentral an.
 
 const app = document.getElementById("app");
 const CUSTOM_PROVIDER = "__custom__";
@@ -17,6 +17,9 @@ let state = {
   docAddress: { name: "", street: "", zipCode: "", city: "", country: "DE" },
   editingAddress: false,
   customerEmail: "",
+  shipAddress: { street: "", zipCode: "", city: "", country: "DE" },
+  editingShipAddress: false,
+  shipDecision: "", // "confirmed" | "clarify" | "" (nur relevant bei Leasing Versand)
   rows: [],
 };
 
@@ -51,6 +54,14 @@ function parseNumberInput(raw, max = Infinity) {
 
 const isValidEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || "").trim());
 const isValidDocAddress = (a) => Boolean(a?.name?.trim() && a?.street?.trim() && a?.zipCode?.trim() && a?.city?.trim());
+const isValidShipAddress = (a) => Boolean(a?.street?.trim() && a?.zipCode?.trim() && a?.city?.trim());
+
+function isVersandProject() {
+  const projects = state.data?.projects || [];
+  const p = projects.find((x) => x.id === state.projectId);
+  if (!p) return false;
+  return !(/abholung/i.test(p.name) || /abholung/i.test(p.keyName));
+}
 
 const show = (...nodes) => app.replaceChildren(...nodes.flat().filter(Boolean));
 const message = (text, cls = "muted") => show(el("p", { class: cls }, text));
@@ -112,6 +123,15 @@ async function init() {
     state.data = await api("/leasing/extract", { url: tab.url, text });
     state.projectId = state.data.suggestedProjectId || "";
     state.customerEmail = state.data.order.customer?.email || "";
+    const ca = state.data.order.customer?.address;
+    state.shipAddress = ca
+      ? { street: ca.street || "", zipCode: ca.zipCode || "", city: ca.city || "", country: ca.country || "DE" }
+      : { street: "", zipCode: "", city: "", country: "DE" };
+    state.editingShipAddress = false;
+    // Fehlt die Adresse im Portal komplett -> automatisch auf "Lieferadresse klären" vorbelegen;
+    // steht eine Adresse da -> bei Versand aktiv mit 1 Klick bestaetigen oder auf "klaeren" setzen.
+    state.shipDecision = isValidShipAddress(state.shipAddress) ? "" : "clarify";
+
     applyProviderSelection(state.data.provider ? state.data.provider.name : CUSTOM_PROVIDER);
     state.rows = state.data.lines.map((l) => ({
       kind: l.kind,
@@ -145,14 +165,16 @@ function productSelect(row, catalog, onChange) {
 function render() {
   const { order, providers = [], catalog, projects = [], warnings, existing } = state.data;
   const c = order.customer;
-  const a = c.address;
   const portalLessor = order.lessor?.address;
 
   const leasingProjects = projects.filter((p) => /leasing/i.test(p.name) || /leasing/i.test(p.keyName));
   const selectableProjects = leasingProjects.length > 0 ? leasingProjects : projects;
 
   const staticWarnings = (warnings || []).filter(
-    (w) => !w.startsWith("Summe der Positionen") && !w.startsWith("Leasinggeber im Portal"),
+    (w) =>
+      !w.startsWith("Summe der Positionen") &&
+      !w.startsWith("Leasinggeber im Portal") &&
+      !w.startsWith("Lieferadresse des Kunden"),
   );
 
   const titleRef = el("div", { class: "ref" });
@@ -160,6 +182,7 @@ function render() {
   const projectNote = el("div", { class: "note", style: "margin-top:4px;display:none" }, "Bitte Projekt für die Lagerzuordnung wählen.");
   const providerBox = el("div");
   const lessorBox = el("div", { class: "box" });
+  const customerBox = el("div", { class: "box" });
   const linesBody = el("tbody");
   const subtotalCell = el("td", { class: "num" });
   const discountCell = el("td", { class: "num" });
@@ -187,6 +210,9 @@ function render() {
     let hasInvalidPrice = false;
     let hasMissingProduct = false;
     const hasMissingProject = !state.projectId;
+    const versand = isVersandProject();
+    const hasMissingShipDecision = versand && !state.shipDecision;
+    const hasMissingConfirmedShipAddr = versand && state.shipDecision === "confirmed" && !isValidShipAddress(state.shipAddress);
     const hasInvalidDiscount = Number.isNaN(state.discountPercent);
     const hasMissingProvider = !state.providerName.trim();
     const hasMissingAddress = !isValidDocAddress(state.docAddress);
@@ -220,6 +246,8 @@ function render() {
       hasMissingProvider ||
       hasMissingAddress ||
       hasInvalidEmail ||
+      hasMissingShipDecision ||
+      hasMissingConfirmedShipAddr ||
       hasMissingProduct ||
       hasInvalidPrice ||
       hasInvalidDiscount ||
@@ -227,19 +255,23 @@ function render() {
 
     button.textContent = existing
       ? "Bereits in Xentral vorhanden"
-      : hasMissingProvider
-        ? "Bitte Leasinganbieter angeben"
-        : hasMissingAddress
-          ? "Bitte Rechnungsadresse vervollständigen"
-          : hasInvalidEmail
-            ? "Bitte Kunden-E-Mail prüfen"
-            : hasMissingProject
-              ? "Bitte Projekt auswählen"
-              : hasInvalidPrice || hasInvalidDiscount
-                ? "Bitte gültige Preise / Rabatt eingeben"
-                : hasMissingProduct
-                  ? "Bitte alle Artikel zuordnen"
-                  : "Auftrag in Xentral anlegen";
+      : hasMissingProject
+        ? "Bitte Projekt auswählen"
+        : hasMissingProvider
+          ? "Bitte Leasinganbieter angeben"
+          : hasMissingAddress
+            ? "Bitte Rechnungsadresse vervollständigen"
+            : hasInvalidEmail
+              ? "Bitte Kunden-E-Mail prüfen"
+              : hasMissingShipDecision
+                ? "Bitte Lieferadresse bestätigen oder ‚klären‘ wählen"
+                : hasMissingConfirmedShipAddr
+                  ? "Bitte Lieferadresse eintragen oder ‚klären‘ wählen"
+                  : hasInvalidPrice || hasInvalidDiscount
+                    ? "Bitte gültige Preise / Rabatt eingeben"
+                    : hasMissingProduct
+                      ? "Bitte alle Artikel zuordnen"
+                      : "Auftrag in Xentral anlegen";
   }
 
   function renderProviderAndLessor() {
@@ -278,7 +310,6 @@ function render() {
 
     providerBox.replaceChildren(providerSelect, customInput);
 
-    // Rechnungsadresse (Leasinggeber)
     const d = state.docAddress;
     const differsFromPortal =
       portalLessor?.name && portalLessor?.zipCode && (portalLessor.zipCode !== d.zipCode || portalLessor.name !== d.name);
@@ -335,6 +366,107 @@ function render() {
     }
   }
 
+  function renderCustomerBox() {
+    const emailNode = isValidEmail(c.email)
+      ? el("div", { class: "muted" }, c.email)
+      : el("input", {
+          type: "email",
+          class: `inline-input${isValidEmail(state.customerEmail) ? "" : " missing"}`,
+          placeholder: "Kunden-E-Mail eintragen …",
+          value: state.customerEmail,
+          oninput: (e) => {
+            state.customerEmail = e.target.value.trim();
+            e.target.classList.toggle("missing", !isValidEmail(state.customerEmail));
+            recalculate();
+          },
+        });
+
+    const sa = state.shipAddress;
+    const versand = isVersandProject();
+    const showAddrEditor = state.editingShipAddress || (versand && state.shipDecision === "confirmed" && !isValidShipAddress(sa));
+
+    let addrNode;
+    if (showAddrEditor) {
+      const req = versand && state.shipDecision === "confirmed";
+      const mkShip = (key, placeholder) =>
+        el("input", {
+          type: "text",
+          class: `inline-input${req && !sa[key]?.trim() ? " missing" : ""}`,
+          placeholder,
+          value: sa[key] || "",
+          oninput: (e) => {
+            sa[key] = e.target.value;
+            e.target.classList.toggle("missing", req && !sa[key].trim());
+            recalculate();
+          },
+        });
+      addrNode = el(
+        "div",
+        {},
+        mkShip("street", "Lieferadresse: Straße & Hausnr."),
+        el("div", { class: "addr-grid" }, mkShip("zipCode", "PLZ"), mkShip("city", "Ort"), mkShip("country", "DE")),
+      );
+    } else {
+      addrNode = el(
+        "div",
+        {},
+        isValidShipAddress(sa) ? `${sa.street}, ${sa.zipCode} ${sa.city} (${sa.country || "DE"})` : "– Keine Lieferadresse im Portal sichtbar –",
+      );
+    }
+
+    let decisionNode = null;
+    if (versand) {
+      const groupCls = `project-group${!state.shipDecision ? " missing" : ""}`;
+      decisionNode = el(
+        "div",
+        { class: "ship-decision-wrap" },
+        el(
+          "div",
+          { class: groupCls },
+          el(
+            "button",
+            {
+              type: "button",
+              class: `seg-btn${state.shipDecision === "confirmed" ? " active-ok" : ""}`,
+              onclick: () => {
+                state.shipDecision = "confirmed";
+                if (!isValidShipAddress(state.shipAddress)) state.editingShipAddress = true;
+                renderCustomerBox();
+                recalculate();
+              },
+            },
+            "✓ Lieferadresse bestätigt",
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              class: `seg-btn${state.shipDecision === "clarify" ? " active-warn" : ""}`,
+              onclick: () => {
+                state.shipDecision = "clarify";
+                renderCustomerBox();
+                recalculate();
+              },
+            },
+            "⚠ Lieferadresse klären",
+          ),
+        ),
+        state.shipDecision === "clarify"
+          ? el("div", { class: "note", style: "margin-top:4px" }, "Auftrag erhält in Xentral das Tag „Lieferadresse klären“ (vor Übergabe an Fulfiller prüfen).")
+          : !state.shipDecision
+            ? el("div", { class: "note", style: "margin-top:4px" }, "Bitte für den Versand kurz bestätigen oder auf „Lieferadresse klären“ setzen.")
+            : null,
+      );
+    }
+
+    customerBox.replaceChildren(
+      el("div", {}, [c.salutation, c.firstName, c.lastName].filter(Boolean).join(" ")),
+      emailNode,
+      addrNode,
+      decisionNode,
+    );
+  }
+
   function renderProjectSelector() {
     const missingProject = !state.projectId;
     projectGroup.classList.toggle("missing", missingProject);
@@ -349,6 +481,7 @@ function render() {
             onclick: () => {
               state.projectId = p.id;
               renderProjectSelector();
+              renderCustomerBox();
               recalculate();
             },
           },
@@ -450,23 +583,9 @@ function render() {
     "+ Position hinzufügen",
   );
 
-  // Kunden-E-Mail: falls auf der Portalseite vorhanden als Text, sonst editierbar
-  const emailNode = isValidEmail(c.email)
-    ? el("div", { class: "muted" }, c.email)
-    : el("input", {
-        type: "email",
-        class: `inline-input${isValidEmail(state.customerEmail) ? "" : " missing"}`,
-        placeholder: "Kunden-E-Mail eintragen …",
-        value: state.customerEmail,
-        oninput: (e) => {
-          state.customerEmail = e.target.value.trim();
-          e.target.classList.toggle("missing", !isValidEmail(state.customerEmail));
-          recalculate();
-        },
-      });
-
   renderProviderAndLessor();
   renderProjectSelector();
+  renderCustomerBox();
   renderRows();
   recalculate();
 
@@ -501,12 +620,23 @@ function render() {
     ),
     lessorBox,
 
-    el("h3", {}, "Kunde / Lieferadresse"),
-    el("div", { class: "box" },
-      el("div", {}, [c.salutation, c.firstName, c.lastName].filter(Boolean).join(" ")),
-      emailNode,
-      el("div", {}, a ? `${a.street}, ${a.zipCode} ${a.city} (${a.country})` : "– Adresse nicht auf der Seite –"),
+    el(
+      "h3",
+      {},
+      el("span", {}, "Kunde / Lieferadresse"),
+      el(
+        "a",
+        {
+          onclick: (e) => {
+            e.preventDefault();
+            state.editingShipAddress = !state.editingShipAddress;
+            renderCustomerBox();
+          },
+        },
+        "Lieferadresse bearbeiten",
+      ),
     ),
+    customerBox,
 
     el("h3", {}, "Positionen (Portalpreise, anpassbar)"),
     el("table", {},
@@ -528,14 +658,23 @@ async function create(button) {
   button.disabled = true;
   button.textContent = "Wird angelegt …";
   try {
+    const sa = state.shipAddress;
     const updatedOrder = {
       ...order,
-      customer: { ...order.customer, email: state.customerEmail },
+      customer: {
+        ...order.customer,
+        email: state.customerEmail,
+        address: isValidShipAddress(sa)
+          ? { street: sa.street.trim(), zipCode: sa.zipCode.trim(), city: sa.city.trim(), country: (sa.country || "DE").trim() }
+          : null,
+      },
     };
+    const clarifyShippingAddress = isVersandProject() && state.shipDecision === "clarify";
     const result = await api("/leasing/create", {
       url: state.url,
       order: updatedOrder,
       projectId: state.projectId,
+      clarifyShippingAddress,
       providerConfig: {
         name: state.providerName.trim(),
         discountPercent: state.discountPercent,
