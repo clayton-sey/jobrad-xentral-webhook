@@ -289,26 +289,76 @@ ${pageText.slice(0, 35000)}`;
 
 const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
+let cachedModel: string | null = null;
+
+async function discoverFlashModel(apiKey: string): Promise<string | null> {
+  try {
+    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+      headers: { "x-goog-api-key": apiKey },
+    });
+    if (!res.ok) return null;
+    const data: any = await res.json();
+    const candidates: string[] = (data?.models ?? [])
+      .filter((m: any) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+      .map((m: any) => String(m.name || "").replace(/^models\//, ""))
+      .filter((n: string) => /^gemini-[0-9.]+-flash(-lite)?$/i.test(n));
+    candidates.sort().reverse(); // neueste Versionsnummer zuerst
+    return candidates[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function callGeminiJson(prompt: string, schema: object): Promise<any> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new ParseError("GEMINI_API_KEY ist auf dem Server (Railway) noch nicht hinterlegt – wird für KI-Auslesen & KI-Zubehör-Mapping benötigt.");
   }
-  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: "application/json", responseSchema: schema, temperature: 0 },
-    }),
-  });
-  if (!res.ok) throw new Error(`Gemini-Fehler ${res.status}: ${await res.text()}`);
-  const json: any = await res.json();
-  const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!raw) throw new ParseError("KI hat keine Daten geliefert.");
-  return JSON.parse(raw);
+  const candidates = Array.from(
+    new Set([process.env.GEMINI_MODEL, cachedModel, "gemini-3.5-flash-lite", "gemini-3.5-flash"].filter((x): x is string => Boolean(x))),
+  );
+
+  let lastErr = "";
+  const tryModel = async (model: string) => {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: "application/json", responseSchema: schema, temperature: 0 },
+      }),
+    });
+    return res;
+  };
+
+  for (const model of candidates) {
+    const res = await tryModel(model);
+    if (res.ok) {
+      cachedModel = model;
+      const json: any = await res.json();
+      const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!raw) throw new ParseError("KI hat keine Daten geliefert.");
+      return JSON.parse(raw);
+    }
+    lastErr = `Gemini-Fehler ${res.status}: ${await res.text()}`;
+    if (res.status !== 404) throw new Error(lastErr);
+  }
+
+  // Falls alle konfigurierten Modellnamen veraltet sind, aktuelles Flash-Modell automatisch abfragen
+  const discovered = await discoverFlashModel(apiKey);
+  if (discovered && !candidates.includes(discovered)) {
+    const res = await tryModel(discovered);
+    if (res.ok) {
+      cachedModel = discovered;
+      const json: any = await res.json();
+      const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!raw) throw new ParseError("KI hat keine Daten geliefert.");
+      return JSON.parse(raw);
+    }
+    lastErr = `Gemini-Fehler ${res.status}: ${await res.text()}`;
+  }
+  throw new Error(lastErr || "Kein verfügbares Gemini-Modell gefunden.");
 }
 
 export async function parseWithAI(text: string, provider: string, catalog: CatalogEntry[] = []): Promise<LeasingOrder> {
