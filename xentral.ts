@@ -54,6 +54,23 @@ export class XentralService {
     return customerId;
   }
 
+  async upsertCustomerMasterAddress(
+    customerId: string,
+    addr: { name: string; street: string; zip: string; city: string; country: string },
+  ) {
+    await this.request(`/api/v2/customers/${customerId}/addresses`, {
+      method: "POST",
+      body: JSON.stringify({
+        type: "masterdata",
+        name: addr.name,
+        street: addr.street,
+        zip: addr.zip,
+        city: addr.city,
+        country: addr.country,
+      }),
+    });
+  }
+
   async findSalesOrderByCustomerOrderNumber(orderNumber: string) {
     const qs = `?filter[0][key]=customerOrderNumber&filter[0][op]=equals&filter[0][value]=${encodeURIComponent(orderNumber)}&page[size]=1&page[number]=1`;
     const res = await this.request(`/api/v1/salesOrders${qs}`);

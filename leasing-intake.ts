@@ -244,6 +244,19 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
       : await x.createCustomer(order.customer.firstName || "Unbekannt", order.customer.lastName || "Unbekannt", email);
 
     const customerFullName = `${order.customer.firstName ?? ""} ${order.customer.lastName ?? ""}`.trim() || "Kunde";
+    const cleanCountry = (a?.country || "DE").trim().toUpperCase().slice(0, 2);
+
+    // Bestaetigte Kunden-/Lieferadresse auch als Stammadresse (masterdata) im Xentral-Kundenkonto hinterlegen
+    if (hasFullShipAddress && a && !needsAddressClarification) {
+      await x.upsertCustomerMasterAddress(customerId, {
+        name: customerFullName,
+        street: a.street.trim(),
+        zip: a.zipCode.trim(),
+        city: a.city.trim(),
+        country: cleanCountry,
+      });
+    }
+
     // Wichtig: Auch ohne Strasse/PLZ/Ort immer customerFullName setzen, damit Xentral niemals
     // die Rechnungsadresse der Leasingbank (z.B. JobRad Postfach) als Lieferadresse nutzt.
     const deviatingShipToAddress = hasFullShipAddress && a
@@ -252,7 +265,7 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
           street: a.street.trim(),
           zipCode: a.zipCode.trim(),
           city: a.city.trim(),
-          country: (a.country || "DE").trim().toUpperCase().slice(0, 2),
+          country: cleanCountry,
         }
       : { name: customerFullName, country: "DE" };
 

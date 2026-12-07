@@ -76,6 +76,7 @@ async function endpoints() {
   process.env.LEASING_INTAKE_API_KEY = "secret";
 
   const posted: any[] = [];
+  const masterAddresses: any[] = [];
   const activeLargeId = products.find((p: any) => p.name === "Clayton O2 - Active - Large (60)")!.id;
   const brooksBundleId = products.find((p: any) => p.name === "Brooks B67, Brown - E-Bike Bundle")!.id;
   const gpsId = products.find((p: any) => p.name === "GPS-Tracker")!.id;
@@ -130,6 +131,10 @@ async function endpoints() {
     }
     if (url.includes("/api/v2/customers?")) return json({ data: [] });
     if (url.endsWith("/api/v2/customers") && init?.method === "POST") return json({}, 201, { location: "/api/v2/customers/777" });
+    if (url.includes("/api/v2/customers/") && url.endsWith("/addresses") && init?.method === "POST") {
+      masterAddresses.push(JSON.parse(init.body));
+      return json({ data: { id: "masterdata" } }, 201);
+    }
     if (url.endsWith("/api/v3/salesOrders") && init?.method === "POST") { posted.push(JSON.parse(init.body)); return json({ data: { id: "4242" } }); }
     return json({ error: "unexpected " + url }, 500);
   }) as typeof fetch;
@@ -174,6 +179,8 @@ async function endpoints() {
     assert.equal(o.address.id, "777");
     assert.equal(o.documentAddress.name, "PEAC (Germany) GmbH");
     assert.deepEqual(o.deviatingShipToAddress, { name: "Erika Musterfrau", street: "Musterstraße 12", zipCode: "47058", city: "Duisburg", country: "DE" });
+    assert.equal(masterAddresses.length, 1);
+    assert.deepEqual(masterAddresses[0], { type: "masterdata", name: "Erika Musterfrau", street: "Musterstraße 12", zip: "47058", city: "Duisburg", country: "DE" });
     assert.deepEqual(o.tags.map((t: any) => t.title), ["Business Bike"]);
     assert.deepEqual(o.project, { id: "6" });
     const first = o.lineItems[0];
@@ -212,6 +219,7 @@ async function endpoints() {
     assert.equal(jrPosted.documentAddress.name, "JobRad GmbH");
     assert.deepEqual(jrPosted.deviatingShipToAddress, { name: "Max Mustermann", country: "DE" });
     assert.deepEqual(jrPosted.tags.map((t: any) => t.title), ["Jobrad", "Lieferadresse klären"]);
+    assert.equal(masterAddresses.length, 1); // bei ungeklaerter Lieferadresse kein Masterdata-Write
     assert.deepEqual(jrPosted.project, { id: "7" });
     assert.equal(jrPosted.lineItems.at(-1).price.net.amount, (-round2(2638 * 0.07) / 1.19).toFixed(4));
 
