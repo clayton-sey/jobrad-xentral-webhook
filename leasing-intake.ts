@@ -1,8 +1,8 @@
 /**
- * Leasing-Intake: Endpunkte fuer die Chrome-Erweiterung "An Xentral senden".
+ * Leasing-Intake: Endpunkte fuer die Chrome-Erweiterung "An Xentral senden" (alle Leasinganbieter inkl. Jobrad).
  *
- *   POST /leasing/extract  { url, text }            -> Vorschau (Kunde, Positionen, Artikel-Zuordnung)
- *   POST /leasing/create   { url, order, lines }    -> legt den Xentral-Auftrag an
+ *   POST /leasing/extract  { url, text }                                   -> Vorschau (Kunde, Positionen, KI-Artikel-Mapping)
+ *   POST /leasing/create   { url, order, lines, projectId, providerConfig } -> legt den Xentral-Auftrag an
  *
  * Auth: Header "Authorization: Bearer <LEASING_INTAKE_API_KEY>"
  */
@@ -13,10 +13,10 @@ import fs from "fs";
 import path from "path";
 import { parseBusinessBike, parseWithAI, ParseError } from "./leasing-parsers";
 import type { LeasingOrder, Portal } from "./leasing-parsers";
-import { getCatalog, getProjects, mapOrder, checkOrder, round2, DISCOUNT_SKU } from "./leasing-mapper";
+import { getCatalog, getProjects, mapOrder, aiMatchUnresolvedAccessories, checkOrder, norm, round2, DISCOUNT_SKU } from "./leasing-mapper";
 import { XentralService } from "./xentral";
 
-interface Provider {
+export interface Provider {
   triggerTag: string;
   discountPercent: number;
   documentAddress: { name: string; street: string; zipCode: string; city: string; country: string };
@@ -27,14 +27,33 @@ const readJson = (file: string) => JSON.parse(fs.readFileSync(path.join(__dirnam
 function findPortal(url: unknown): Portal | null {
   if (typeof url !== "string") return null;
   let host: string;
-  try { host = new URL(url).hostname; } catch { return null; }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    host = parsed.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
   const portals: Portal[] = readJson("leasing-portals.json");
   return portals.find(p => host === p.domain || host.endsWith("." + p.domain)) ?? null;
 }
 
-function findProvider(triggerTag: string): Provider | null {
-  const providers: Provider[] = readJson("leasing-providers.json");
-  return providers.find(p => p.triggerTag === triggerTag) ?? null;
+function loadProviders(): Provider[] {
+  return readJson("leasing-providers.json");
+}
+
+function matchProviderByName(name: string | undefined, providers: Provider[]): Provider | null {
+  if (!name) return null;
+  const target = norm(name);
+  if (!target) return null;
+  return (
+    providers.find(p => norm(p.triggerTag) === target) ??
+    providers.find(p => {
+      const pn = norm(p.triggerTag);
+      return pn.length >= 4 && (target.includes(pn) || pn.includes(target));
+    }) ??
+    null
+  );
 }
 
 const xentral = () => new XentralService(process.env.XENTRAL_API_URL!, process.env.XENTRAL_API_TOKEN!);
@@ -76,21 +95,29 @@ leasingRouter.post("/extract", async (req: Request, res: Response) => {
   try {
     const { url, text } = req.body ?? {};
     if (typeof text !== "string" || text.length < 50) { res.status(400).json({ error: "Kein Seitentext erhalten." }); return; }
+    if (typeof url !== "string" || !/^https?:\/\//i.test(url)) { res.status(400).json({ error: "Ungültige Seiten-URL." }); return; }
+
+    const [products, projectList] = await Promise.all([catalog(), projects()]);
+    const providers = loadProviders();
     const portal = findPortal(url);
-    if (!portal) { res.status(400).json({ error: "Diese Seite gehört zu keinem freigegebenen Leasingportal (leasing-portals.json)." }); return; }
-    const provider = findProvider(portal.provider);
-    if (!provider) { res.status(500).json({ error: `Anbieter „${portal.provider}“ fehlt in leasing-providers.json.` }); return; }
 
-    const order = portal.parser === "businessbike"
-      ? parseBusinessBike(text, provider.triggerTag)
-      : await parseWithAI(text, provider.triggerTag);
+    let order: LeasingOrder;
+    let lines;
+    if (portal?.parser === "businessbike") {
+      order = parseBusinessBike(text, portal.provider);
+      lines = await aiMatchUnresolvedAccessories(mapOrder(order, products), products);
+    } else {
+      order = await parseWithAI(text, portal?.provider ?? "", products);
+      lines = mapOrder(order, products);
+    }
 
-    const [products, projectList, existing] = await Promise.all([
-      catalog(),
-      projects(),
-      xentral().findSalesOrderByCustomerOrderNumber(order.portalReference),
-    ]);
-    const lines = mapOrder(order, products);
+    const matchedProvider =
+      (portal ? providers.find(p => p.triggerTag === portal.provider) ?? null : null) ??
+      matchProviderByName(order.detectedProvider, providers);
+
+    if (matchedProvider) order.provider = matchedProvider.triggerTag;
+
+    const existing = await xentral().findSalesOrderByCustomerOrderNumber(order.portalReference);
 
     // Nur wenn Versandkosten explizit im Portal stehen, "Leasing Versand" vorschlagen;
     // ohne Versandkosten bewusst leer lassen (muss im Popup aktiv gewaehlt werden).
@@ -99,15 +126,20 @@ leasingRouter.post("/extract", async (req: Request, res: Response) => {
       ? projectList.find(p => /leasing.*versand/i.test(p.name) || p.keyName === "LEASING-VERSAND")?.id ?? null
       : null;
 
-    console.log(`[leasing] extract ${provider.triggerTag} ${order.portalReference} (existing=${existing})`);
+    const activeProvider = matchedProvider
+      ? { name: matchedProvider.triggerTag, discountPercent: matchedProvider.discountPercent, documentAddress: matchedProvider.documentAddress }
+      : null;
+
+    console.log(`[leasing] extract ${activeProvider?.name ?? order.detectedProvider ?? "Unbekannt"} ${order.portalReference} (existing=${existing})`);
     res.json({
       order,
-      provider: { name: provider.triggerTag, discountPercent: provider.discountPercent, documentAddress: provider.documentAddress },
+      provider: activeProvider,
+      providers: providers.map(p => ({ name: p.triggerTag, discountPercent: p.discountPercent, documentAddress: p.documentAddress })),
       lines,
       catalog: products,
       projects: projectList,
       suggestedProjectId: suggestedProject,
-      warnings: checkOrder(order, provider.documentAddress),
+      warnings: checkOrder(order, activeProvider?.documentAddress ?? null),
       existing,
     });
   } catch (err: any) {
@@ -121,23 +153,53 @@ leasingRouter.post("/extract", async (req: Request, res: Response) => {
 
 leasingRouter.post("/create", async (req: Request, res: Response) => {
   try {
-    const { url, order, lines, projectId } = (req.body ?? {}) as { url: unknown; order: LeasingOrder; lines: any[]; projectId?: unknown };
+    const { url, order, lines, projectId, providerConfig } = (req.body ?? {}) as {
+      url: unknown;
+      order: LeasingOrder;
+      lines: any[];
+      projectId?: unknown;
+      providerConfig?: { name?: unknown; discountPercent?: unknown; documentAddress?: any };
+    };
+
+    const providers = loadProviders();
     const portal = findPortal(url);
-    if (!portal) { res.status(400).json({ error: "Unbekanntes Portal." }); return; }
-    const provider = findProvider(portal.provider);
-    if (!provider) { res.status(500).json({ error: `Anbieter „${portal.provider}“ fehlt in leasing-providers.json.` }); return; }
+    const fallbackProvider = portal ? providers.find(p => p.triggerTag === portal.provider) ?? null : null;
+
+    const providerName = typeof providerConfig?.name === "string" && providerConfig.name.trim()
+      ? providerConfig.name.trim()
+      : fallbackProvider?.triggerTag ?? "";
+    const discountPercent = typeof providerConfig?.discountPercent === "number" && isFinite(providerConfig.discountPercent)
+      ? providerConfig.discountPercent
+      : fallbackProvider?.discountPercent ?? NaN;
+    const docAddr = providerConfig?.documentAddress ?? fallbackProvider?.documentAddress ?? null;
+
+    if (!providerName) { res.status(400).json({ error: "Bitte einen Leasinganbieter auswählen." }); return; }
+    if (!isFinite(discountPercent) || discountPercent < 0 || discountPercent > 50) {
+      res.status(400).json({ error: "Ungültiger Leasing-Rabatt (%)." }); return;
+    }
+    if (!docAddr?.name?.trim() || !docAddr?.street?.trim() || !docAddr?.zipCode?.trim() || !docAddr?.city?.trim()) {
+      res.status(400).json({ error: "Rechnungsadresse des Leasinggebers ist unvollständig." }); return;
+    }
+    const cleanDocAddress = {
+      name: String(docAddr.name).trim(),
+      street: String(docAddr.street).trim(),
+      zipCode: String(docAddr.zipCode).trim(),
+      city: String(docAddr.city).trim(),
+      country: String(docAddr.country || "DE").trim().toUpperCase().slice(0, 2),
+    };
 
     const ref = order?.portalReference;
-    const email = order?.customer?.email;
-    if (typeof ref !== "string" || !ref || typeof email !== "string" || !email) {
-      res.status(400).json({ error: "Vorgangsnummer oder Kunden-E-Mail fehlt." }); return;
+    const email = order?.customer?.email?.trim();
+    if (typeof ref !== "string" || !ref) { res.status(400).json({ error: "Vorgangsnummer fehlt." }); return; }
+    if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: "Bitte eine gültige Kunden-E-Mail angeben." }); return;
     }
     if (!Array.isArray(lines) || lines.length === 0) { res.status(400).json({ error: "Keine Positionen." }); return; }
 
     const [products, projectList] = await Promise.all([catalog(), projects()]);
     const selectedProject = typeof projectId === "string" ? projectList.find(p => p.id === projectId) : undefined;
     if (!selectedProject) {
-      res.status(400).json({ error: "Bitte ein gültiges Xentral-Projekt auswählen (z. B. Leasing Versand oder Leasing Abholung)." });
+      res.status(400).json({ error: "Bitte ein gültiges Xentral-Projekt auswählen (Leasing Versand oder Leasing Abholung)." });
       return;
     }
 
@@ -153,17 +215,17 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
       res.status(409).json({ error: `Vorgang ${ref} existiert bereits in Xentral.` }); return;
     }
 
-    // Positionen + Leasing-Rabatt (wie leasing-agent: % vom Brutto-Gesamtbetrag)
+    // Positionen + Leasing-Rabatt (% vom Brutto-Gesamtbetrag)
     const lineItems = lines.map(l => ({ productId: l.productId as string, quantity: l.quantity as number, price: round2(l.gross) }));
     const grossTotal = lineItems.reduce((acc, l) => acc + l.price * l.quantity, 0);
-    const discount = round2(grossTotal * (provider.discountPercent / 100));
+    const discount = round2(grossTotal * (discountPercent / 100));
     if (discount > 0) {
       const discountProduct = products.find(p => p.number === DISCOUNT_SKU);
       if (!discountProduct) { res.status(500).json({ error: `Rabattartikel ${DISCOUNT_SKU} fehlt in Xentral.` }); return; }
       lineItems.push({ productId: discountProduct.id, quantity: 1, price: -discount });
     }
 
-    const tags = [provider.triggerTag, "Leasing-Processed"]; // Leasing-Processed -> leasing-agent fasst den Auftrag nicht nochmal an
+    const tags = [providerName];
 
     // Kunde suchen/anlegen
     const existingCustomer = await x.findCustomerByEmail(email);
@@ -184,11 +246,11 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
       projectId: selectedProject.id,
       customerOrderNumber: ref,
       internalDesignation: customerFullName,
-      documentAddress: provider.documentAddress,
+      documentAddress: cleanDocAddress,
       deviatingShipToAddress,
     });
 
-    console.log(`[leasing] created order ${created?.id} for ${provider.triggerTag} ${ref} (project=${selectedProject.name})`);
+    console.log(`[leasing] created order ${created?.id} for ${providerName} ${ref} (project=${selectedProject.name})`);
     res.json({ ok: true, orderId: created?.id ?? null, customerId, projectName: selectedProject.name, grossTotal: round2(grossTotal - discount), discount, tags });
   } catch (err: any) {
     console.error("[leasing] create error:", err);

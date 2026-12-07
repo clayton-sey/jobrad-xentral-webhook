@@ -8,11 +8,11 @@ import path from "path";
 import http from "http";
 import express from "express";
 import { parseBusinessBike, parseAddress, parseGermanAmount } from "./leasing-parsers";
-import { mapOrder, checkOrder } from "./leasing-mapper";
+import { mapOrder, checkOrder, round2 } from "./leasing-mapper";
 
 const text = fs.readFileSync(path.join(__dirname, "fixtures/businessbike-detail.txt"), "utf8");
 const products = JSON.parse(fs.readFileSync(path.join(__dirname, "products.json"), "utf8"))
-  .filter((p: any) => p.category !== "C-Parts")
+  .filter((p: any) => p.category !== "C-Parts" && !/container$/i.test(p.number))
   .map((p: any, i: number) => ({ id: String(1000 + i), number: p.number, name: p.name }));
 
 // ─── Parser ──────────────────────────────────────────────────────────
@@ -76,9 +76,38 @@ async function endpoints() {
   process.env.LEASING_INTAKE_API_KEY = "secret";
 
   const posted: any[] = [];
+  const activeLargeId = products.find((p: any) => p.name === "Clayton O2 - Active - Large (60)")!.id;
+  const brooksBundleId = products.find((p: any) => p.name === "Brooks B67, Brown - E-Bike Bundle")!.id;
+  const gpsId = products.find((p: any) => p.name === "GPS-Tracker")!.id;
+
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = String(input);
+    if (url.includes("generativelanguage.googleapis.com")) {
+      const aiPayload = {
+        detectedProvider: "Jobrad",
+        portalReference: "FHA-9999999",
+        bikeModel: "Clayton O2 - Active",
+        frameSize: "Large (60)",
+        customerFirstName: "Max",
+        customerLastName: "Mustermann",
+        customerEmail: "max@example.com",
+        customerStreet: "Hauptstr. 1",
+        customerZip: "20095",
+        customerCity: "Hamburg",
+        customerCountry: "DE",
+        totalGross: 2638,
+        items: [
+          { kind: "bike", name: "Clayton O2 - Active 60cm", gross: 2499, quantity: 1, matchedProductId: activeLargeId, candidateProductIds: [activeLargeId] },
+          { kind: "accessory", name: "Brooks Sattel B67 braun", gross: 90, quantity: 1, matchedProductId: brooksBundleId, candidateProductIds: [brooksBundleId] },
+          { kind: "accessory", name: "Stem Tracker verbaut", gross: 49, quantity: 1, matchedProductId: gpsId, candidateProductIds: [gpsId] },
+        ],
+      };
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(aiPayload) }] } }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     if (!url.startsWith("https://xentral.test")) return realFetch(input, init);
     const json = (body: any, status = 200, headers: Record<string, string> = {}) =>
       new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
@@ -95,7 +124,10 @@ async function endpoints() {
         ],
       });
     }
-    if (url.includes("/api/v1/salesOrders?")) return json({ data: posted.length ? [{}] : [] });
+    if (url.includes("/api/v1/salesOrders?")) {
+      const num = new URL(url).searchParams.get("filter[0][value]");
+      return json({ data: posted.some(p => p.customerOrderNumber === num) ? [{}] : [] });
+    }
     if (url.includes("/api/v2/customers?")) return json({ data: [] });
     if (url.endsWith("/api/v2/customers") && init?.method === "POST") return json({}, 201, { location: "/api/v2/customers/777" });
     if (url.endsWith("/api/v3/salesOrders") && init?.method === "POST") { posted.push(JSON.parse(init.body)); return json({ data: { id: "4242" } }); }
@@ -114,12 +146,13 @@ async function endpoints() {
   const url = "https://dealer.businessbike.de/bike-detail/1551677598";
   try {
     assert.equal((await call("/leasing/extract", { url, text }, "wrong")).status, 401);
-    assert.equal((await call("/leasing/extract", { url: "https://evil.example/x", text })).status, 400);
+    assert.equal((await call("/leasing/extract", { url: "chrome://extensions", text })).status, 400);
 
     const ex: any = await (await call("/leasing/extract", { url, text })).json();
     assert.equal(ex.existing, false);
     assert.equal(ex.provider.discountPercent, 6);
     assert.equal(ex.suggestedProjectId, "7"); // Versandposition vorhanden -> Leasing Versand vorgeschlagen
+    assert.ok(ex.providers.some((p: any) => p.name === "Jobrad" && p.discountPercent === 7));
 
     const chosen = ex.lines.map((l: any) => ({
       ...l,
@@ -141,7 +174,7 @@ async function endpoints() {
     assert.equal(o.address.id, "777");
     assert.equal(o.documentAddress.name, "PEAC (Germany) GmbH");
     assert.deepEqual(o.deviatingShipToAddress, { name: "Erika Musterfrau", street: "Musterstraße 12", zipCode: "47058", city: "Duisburg", country: "DE" });
-    assert.deepEqual(o.tags.map((t: any) => t.title), ["Business Bike", "Leasing-Processed"]);
+    assert.deepEqual(o.tags.map((t: any) => t.title), ["Business Bike"]);
     assert.deepEqual(o.project, { id: "6" });
     const first = o.lineItems[0];
     assert.deepEqual(first.price, { net: { amount: (2499 / 1.19).toFixed(4), currency: "EUR" } });
@@ -152,7 +185,35 @@ async function endpoints() {
 
     // zweiter Versuch -> Dublette
     assert.equal((await call("/leasing/create", { url, order: ex.order, lines: chosen, projectId: "6" })).status, 409);
-    console.log("Endpunkte OK (Auftrag-Payload, Rabatt, Dubletten-Schutz, Auth)");
+
+    // Jobrad ueber KI-Parser + KI-Zubehoer-Mapping
+    process.env.GEMINI_API_KEY = "test-gemini-key";
+    const jrUrl = "https://fachhandel.jobrad.org/orders/FHA-9999999";
+    const jrEx: any = await (await call("/leasing/extract", { url: jrUrl, text: "JobRad Fachhandelsportal Auftrag FHA-9999999 Max Mustermann Clayton O2 Active 60cm Brooks B67 Stem Tracker" })).json();
+    assert.equal(jrEx.provider.name, "Jobrad");
+    assert.equal(jrEx.provider.discountPercent, 7);
+    assert.equal(jrEx.suggestedProjectId, null); // kein Versand im Auftrag -> Projektauswahl im Popup Pflicht
+    assert.equal(jrEx.lines[0].productId, activeLargeId);
+    assert.equal(jrEx.lines[1].productId, brooksBundleId);
+    assert.equal(jrEx.lines[2].productId, gpsId);
+
+    const jrCr = await call("/leasing/create", {
+      url: jrUrl,
+      order: jrEx.order,
+      lines: jrEx.lines,
+      projectId: "7",
+      providerConfig: jrEx.provider,
+    });
+    assert.equal(jrCr.status, 200);
+    const jrPosted = posted[1];
+    assert.equal(jrPosted.customerOrderNumber, "FHA-9999999");
+    assert.equal(jrPosted.internalDesignation, "Max Mustermann");
+    assert.equal(jrPosted.documentAddress.name, "JobRad GmbH");
+    assert.deepEqual(jrPosted.tags.map((t: any) => t.title), ["Jobrad"]);
+    assert.deepEqual(jrPosted.project, { id: "7" });
+    assert.equal(jrPosted.lineItems.at(-1).price.net.amount, (-round2(2638 * 0.07) / 1.19).toFixed(4));
+
+    console.log("Endpunkte OK (BusinessBike + Jobrad KI-Mapping + Projekt + Dubletten-Schutz + Auth)");
   } finally {
     server.close();
   }

@@ -1,3 +1,10 @@
 [
-  { "domain": "dealer.businessbike.de", "provider": "Business Bike", "parser": "businessbike" }
+  { "domain": "dealer.businessbike.de", "provider": "Business Bike", "parser": "businessbike" },
+  { "domain": "businessbike.de", "provider": "Business Bike", "parser": "ai" },
+  { "domain": "jobrad.org", "provider": "Jobrad", "parser": "ai" },
+  { "domain": "bikeleasing.de", "provider": "Bikeleasing.de", "parser": "ai" },
+  { "domain": "bikeleasing-service.de", "provider": "Bikeleasing.de", "parser": "ai" },
+  { "domain": "deutsche-dienstrad.de", "provider": "Deutsche Dienstrad", "parser": "ai" },
+  { "domain": "mein-dienstrad.de", "provider": "Mein-Dienstrad", "parser": "ai" },
+  { "domain": "lease-a-bike.de", "provider": "Lease a Bike", "parser": "ai" }
 ]

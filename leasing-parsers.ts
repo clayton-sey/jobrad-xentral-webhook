@@ -1,10 +1,10 @@
 /**
  * Liest Leasing-Vorgaenge aus dem sichtbaren Seitentext der Haendlerportale aus.
  *
- * - BusinessBike: fester Parser (kein KI-Aufruf, keine Kundendaten an Dritte)
- * - alle anderen Portale: KI-Auslesen ueber Gemini (GEMINI_API_KEY noetig)
- *
- * Welche Domain zu welchem Anbieter/Parser gehoert, steht in leasing-portals.json.
+ * - BusinessBike (dealer.businessbike.de): schneller deterministischer Parser
+ *   (unbekanntes Zubehoer wird anschliessend optional per KI gemappt)
+ * - Jobrad & alle anderen Leasingportale: KI-Auslesen + direktes Xentral-Artikel-Mapping
+ *   in einem einzigen Gemini-Aufruf (GEMINI_API_KEY erforderlich)
  */
 
 export interface LeasingAddress {
@@ -21,11 +21,15 @@ export interface LeasingItem {
   category?: string;
   gross: number;
   quantity: number;
+  aiProductId?: string | null;
+  aiCandidateIds?: string[];
+  aiNote?: string;
 }
 
 export interface LeasingOrder {
-  provider: string;        // = triggerTag in leasing-providers.json
-  portalReference: string; // Vorgangsnummer im Portal -> Xentral customerOrderNumber
+  provider: string;          // = triggerTag in leasing-providers.json (oder leer bei unbekanntem Portal)
+  detectedProvider?: string; // vom KI-Parser erkannter Portal-/Anbietername
+  portalReference: string;   // Vorgangs-/Angebots-/Auftragsnummer -> Xentral customerOrderNumber
   bikeModel: string;
   frameSize?: string;
   wheelSize?: string;
@@ -48,6 +52,12 @@ export interface Portal {
   domain: string;
   provider: string;
   parser: "businessbike" | "ai";
+}
+
+export interface CatalogEntry {
+  id: string;
+  number: string;
+  name: string;
 }
 
 export class ParseError extends Error {}
@@ -200,14 +210,15 @@ export function parseBusinessBike(text: string, provider: string): LeasingOrder 
   };
 }
 
-// ─── KI-Fallback (Gemini) fuer alle anderen Portale ─────────────────
+// ─── KI-Parser + KI-Artikel-Mapping (Gemini) fuer Jobrad & alle Portale ───
 
 const AI_SCHEMA = {
   type: "OBJECT",
   properties: {
-    portalReference: { type: "STRING", description: "Vorgangs-/Auftrags-/Bestellnummer des Portals" },
+    detectedProvider: { type: "STRING", nullable: true, description: "Erkannter Leasinganbieter (z.B. Jobrad, Bikeleasing.de, Business Bike, Deutsche Dienstrad, Mein-Dienstrad, Lease a Bike, Eurorad, Company Bike, KazenMaier, Eleasa, Linexo)" },
+    portalReference: { type: "STRING", description: "Vorgangs-/Angebots-/Auftrags-/Bestellnummer des Portals (z.B. FHA-2600361, C033773..., BL-...)" },
     bikeModel: { type: "STRING" },
-    frameSize: { type: "STRING", nullable: true, description: "Rahmengröße/Rahmenhöhe, z.B. M, L, 54, 60" },
+    frameSize: { type: "STRING", nullable: true, description: "Rahmengröße/Rahmenhöhe falls auf der Seite angegeben, z.B. M, L, Medium, Large, 50, 54, 55, 60" },
     wheelSize: { type: "STRING", nullable: true },
     color: { type: "STRING", nullable: true },
     modelYear: { type: "STRING", nullable: true },
@@ -227,15 +238,18 @@ const AI_SCHEMA = {
           kind: { type: "STRING", enum: ["bike", "accessory", "shipping"] },
           name: { type: "STRING" },
           category: { type: "STRING", nullable: true },
-          gross: { type: "NUMBER", description: "Brutto-Verkaufspreis in EUR (nicht UVP)" },
+          gross: { type: "NUMBER", description: "Brutto-Verkaufspreis der Position in EUR (inkl. MwSt., NICHT UVP, ohne Abzug der Händler-Leasingprovision)" },
           quantity: { type: "INTEGER" },
+          matchedProductId: { type: "STRING", nullable: true, description: "Exakte Xentral-Artikel-ID aus dem Katalog, oder null falls Variante/Größe/Farbe mehrdeutig" },
+          candidateProductIds: { type: "ARRAY", items: { type: "STRING" }, description: "Bis zu 5 beste Xentral-Artikel-IDs aus dem Katalog als Vorschläge" },
+          note: { type: "STRING", nullable: true, description: "Kurzer Hinweis falls matchedProductId=null (z.B. Rahmengröße fehlt im Portal)" },
         },
-        required: ["kind", "name", "gross", "quantity"],
+        required: ["kind", "name", "gross", "quantity", "candidateProductIds"],
       },
     },
-    totalGross: { type: "NUMBER", nullable: true },
+    totalGross: { type: "NUMBER", nullable: true, description: "Gesamter Brutto-Verkaufspreis (Bike + Zubehör + Versand) laut Portal, falls ausgewiesen" },
     handoverDate: { type: "STRING", nullable: true },
-    lessorName: { type: "STRING", nullable: true, description: "Leasinggeber / Rechnungsempfänger" },
+    lessorName: { type: "STRING", nullable: true, description: "Leasinggeber / Rechnungsempfänger (z.B. JobRad GmbH, PEAC (Germany) GmbH, Grenke AG, MLF Mercator-Leasing, VPL Leasing GmbH)" },
     lessorStreet: { type: "STRING", nullable: true },
     lessorZip: { type: "STRING", nullable: true },
     lessorCity: { type: "STRING", nullable: true },
@@ -244,51 +258,86 @@ const AI_SCHEMA = {
   required: ["portalReference", "bikeModel", "customerFirstName", "customerLastName", "customerEmail", "items"],
 };
 
-const AI_PROMPT = `Du bekommst den sichtbaren Text einer Vorgangsseite aus einem Dienstrad-Leasingportal eines Fahrradhändlers.
-Extrahiere die Auftragsdaten exakt so, wie sie auf der Seite stehen. Erfinde nichts; fehlende Werte sind null.
-- items: das Fahrrad (kind=bike), jedes Zubehörteil einzeln (kind=accessory) und Versandkosten (kind=shipping).
-- gross ist immer der Brutto-VERKAUFSpreis in EUR als Zahl (nicht die UVP), deutsche Zahlenformate umrechnen.
-- Leasinggesellschaft/Rechnungsempfänger in lessor*-Feldern.
+function buildAiPrompt(catalog: CatalogEntry[], pageText: string): string {
+  const catalogText = catalog.map(p => `${p.id}\t${p.number}\t${p.name}`).join("\n");
+  return `Du bekommst den sichtbaren Text einer Vorgangs-/Angebotsseite aus einem Dienstrad-Leasingportal (z.B. Jobrad, Bikeleasing.de, BusinessBike, Deutsche Dienstrad, Mein-Dienstrad, Lease a Bike, Eurorad, Company Bike etc.) sowie den aktuellen Xentral-Artikelkatalog von Clayton Bikes.
 
-SEITENTEXT:
-`;
+AUFGABE 1 – Auftragsdaten exakt aus dem Seitentext extrahieren:
+- Erfinde nichts; fehlende Werte sind null.
+- items: das Fahrrad (kind="bike"), jedes Zubehörteil einzeln (kind="accessory") und Versand/Fracht falls berechnet (kind="shipping", nur wenn > 0 EUR oder explizit als Versandposition aufgeführt).
+- gross ist immer der vereinbarte Brutto-VERKAUFSpreis (inkl. 19% MwSt.) der Position in EUR als Zahl (NICHT die UVP, falls ein reduzierter Verkaufspreis daneben steht; und ziehe NICHT den Händler-Einkaufsrabatt der Leasingfirma ab).
+- Leasinggeber / Rechnungsempfänger (falls auf der Seite genannt) in lessor*-Feldern.
+
+AUFGABE 2 – Jede Position direkt dem Xentral-Artikelkatalog zuordnen (matchedProductId & candidateProductIds):
+- Nutze ausschließlich IDs (erste Spalte) aus dem untenstehenden Katalog!
+- kind="bike":
+  * Ordne Modell (Active vs. Comfort) UND Rahmengröße zu: Active hat Medium (54) und Large (60); Comfort hat Medium (50) und Large (55).
+  * WICHTIG: Steht KEINE Rahmengröße (weder M/L noch 50/54/55/60) auf der Seite, setze matchedProductId=null, packe die Größenvarianten des Modells in candidateProductIds und schreibe in note "Rahmengröße steht nicht im Portal – bitte Variante auswählen."
+- kind="accessory":
+  * Mappe Zubehör intelligent nach Bedeutung, Marke, Modell und Synonymen (z.B. "Stem Tracker" -> GPS-Tracker, "verstellbarer Vorbau" -> Lenkererhöhung, "Frontgepäckträger" -> Front Gepäckträger, "Gepäckträger hinten" -> Racktime Gepäckträger, "Iven 8210" -> Abus Kettenschloss Iven Chain usw.).
+  * WICHTIG: Da das Zubehör zusammen mit einem E-Bike geleast wird, bevorzuge IMMER die Variante "- E-Bike Bundle" (SKU endet oft auf -B) gegenüber "- Einzelpreis", sofern beides im Katalog existiert!
+  * Ist ein Zubehörteil z.B. wegen fehlender Farbangabe (Black vs. Mint / Brown vs. Black) nicht eindeutig, setze matchedProductId=null und gib die passenden Varianten in candidateProductIds zurück.
+- kind="shipping":
+  * Immer dem Artikel "Versand" (CLY10191) zuordnen.
+
+XENTRAL-ARTIKELKATALOG (ID | SKU | Name):
+${catalogText}
+
+SEITENTEXT DES LEASINGPORTALS:
+${pageText.slice(0, 35000)}`;
+}
 
 const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
-export async function parseWithAI(text: string, provider: string): Promise<LeasingOrder> {
+export async function callGeminiJson(prompt: string, schema: object): Promise<any> {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new ParseError("Für dieses Portal ist KI-Auslesen nötig, aber GEMINI_API_KEY ist nicht gesetzt.");
+  if (!apiKey) {
+    throw new ParseError("GEMINI_API_KEY ist auf dem Server (Railway) noch nicht hinterlegt – wird für KI-Auslesen & KI-Zubehör-Mapping benötigt.");
+  }
   const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
     body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: AI_PROMPT + text.slice(0, 30000) }] }],
-      generationConfig: { responseMimeType: "application/json", responseSchema: AI_SCHEMA, temperature: 0 },
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: "application/json", responseSchema: schema, temperature: 0 },
     }),
   });
   if (!res.ok) throw new Error(`Gemini-Fehler ${res.status}: ${await res.text()}`);
   const json: any = await res.json();
   const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!raw) throw new ParseError("KI hat keine Daten geliefert.");
-  const d: any = JSON.parse(raw);
+  return JSON.parse(raw);
+}
+
+export async function parseWithAI(text: string, provider: string, catalog: CatalogEntry[] = []): Promise<LeasingOrder> {
+  const d: any = await callGeminiJson(buildAiPrompt(catalog, text), AI_SCHEMA);
+  const validIds = new Set(catalog.map(c => c.id));
 
   const items: LeasingItem[] = (Array.isArray(d.items) ? d.items : [])
     .filter((i: any) => s(i?.name) && typeof i?.gross === "number")
-    .map((i: any) => ({
-      kind: ["bike", "accessory", "shipping"].includes(i.kind) ? i.kind : "accessory",
-      name: i.name.trim(),
-      ...(s(i.category) ? { category: s(i.category)! } : {}),
-      gross: i.gross,
-      quantity: Number.isInteger(i.quantity) && i.quantity > 0 ? i.quantity : 1,
-    }));
+    .map((i: any) => {
+      const matched = s(i.matchedProductId);
+      const candidates = Array.isArray(i.candidateProductIds)
+        ? i.candidateProductIds.map((x: unknown) => String(x)).filter((id: string) => validIds.has(id))
+        : [];
+      return {
+        kind: ["bike", "accessory", "shipping"].includes(i.kind) ? i.kind : "accessory",
+        name: i.name.trim(),
+        ...(s(i.category) ? { category: s(i.category)! } : {}),
+        gross: i.gross,
+        quantity: Number.isInteger(i.quantity) && i.quantity > 0 ? i.quantity : 1,
+        aiProductId: matched && validIds.has(matched) ? matched : null,
+        aiCandidateIds: candidates,
+        ...(s(i.note) ? { aiNote: s(i.note)! } : {}),
+      };
+    });
 
   const portalReference = s(d.portalReference);
-  const email = s(d.customerEmail);
-  if (!portalReference) throw new ParseError("KI hat keine Vorgangsnummer gefunden.");
-  if (!email) throw new ParseError("KI hat keine Kunden-E-Mail gefunden.");
-  if (!items.some(i => i.kind === "bike")) throw new ParseError("KI hat kein Bike gefunden.");
+  const email = s(d.customerEmail) ?? "";
+  if (!portalReference) throw new ParseError("KI hat keine Vorgangs-/Angebotsnummer auf der Seite gefunden.");
+  if (!items.some(i => i.kind === "bike")) throw new ParseError("KI hat kein Fahrrad auf der Seite gefunden.");
 
   const addr = (street: unknown, zip: unknown, city: unknown, country: unknown, name?: unknown): LeasingAddress | null =>
     s(street) && s(zip) && s(city)
@@ -296,7 +345,14 @@ export async function parseWithAI(text: string, provider: string): Promise<Leasi
       : null;
 
   const lessorAddress = addr(d.lessorStreet, d.lessorZip, d.lessorCity, d.lessorCountry, d.lessorName);
-  const optional = { frameSize: s(d.frameSize), wheelSize: s(d.wheelSize), color: s(d.color), modelYear: s(d.modelYear), handoverDate: s(d.handoverDate) };
+  const optional = {
+    detectedProvider: s(d.detectedProvider),
+    frameSize: s(d.frameSize),
+    wheelSize: s(d.wheelSize),
+    color: s(d.color),
+    modelYear: s(d.modelYear),
+    handoverDate: s(d.handoverDate),
+  };
 
   return {
     provider,

@@ -1,12 +1,12 @@
 [
   {
-    "triggerTag": "Bikeleasing.de",
-    "discountPercent": 6,
+    "triggerTag": "Jobrad",
+    "discountPercent": 7,
     "documentAddress": {
-      "name": "Bikeleasing-Service GmbH & Co. KG",
-      "street": "Ernst-August-Straße 1-2",
-      "zipCode": "37170",
-      "city": "Uslar",
+      "name": "JobRad GmbH",
+      "street": "Postfach 1367",
+      "zipCode": "79013",
+      "city": "Freiburg",
       "country": "DE"
     }
   },
@@ -18,6 +18,17 @@
       "street": "Postfach 10 32 05",
       "zipCode": "20022",
       "city": "Hamburg",
+      "country": "DE"
+    }
+  },
+  {
+    "triggerTag": "Bikeleasing.de",
+    "discountPercent": 6,
+    "documentAddress": {
+      "name": "Bikeleasing-Service GmbH & Co. KG",
+      "street": "Ernst-August-Straße 1-2",
+      "zipCode": "37170",
+      "city": "Uslar",
       "country": "DE"
     }
   },

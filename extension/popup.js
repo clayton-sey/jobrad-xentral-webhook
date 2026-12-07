@@ -1,9 +1,24 @@
-// Popup: liest den sichtbaren Text des aktiven Portal-Tabs, zeigt eine editierbare Vorschau
-// (inkl. Live-Neuberechnung von Rabatt & Summe) und legt nach Bestaetigung den Auftrag in Xentral an.
-// Alle Werte werden per textContent/DOM-Properties gerendert (kein innerHTML mit Portaldaten).
+// Popup: liest den sichtbaren Text des aktiven Portal-Tabs (alle Leasinganbieter inkl. Jobrad),
+// zeigt eine editierbare Vorschau inkl. KI-Artikel-Mapping, Projektauswahl & Live-Neuberechnung
+// und legt nach Bestaetigung den Auftrag in Xentral an.
 
 const app = document.getElementById("app");
-let state = { settings: null, url: null, data: null, projectId: "", rows: [] };
+const CUSTOM_PROVIDER = "__custom__";
+
+let state = {
+  settings: null,
+  url: null,
+  data: null,
+  projectId: "",
+  selectedProviderKey: "",
+  providerName: "",
+  discountPercent: 0,
+  rawDiscount: "0",
+  docAddress: { name: "", street: "", zipCode: "", city: "", country: "DE" },
+  editingAddress: false,
+  customerEmail: "",
+  rows: [],
+};
 
 document.getElementById("open-options").addEventListener("click", (e) => {
   e.preventDefault();
@@ -26,14 +41,16 @@ const round2 = (n) => Math.round(n * 100) / 100;
 const eur = (n) => Number(n).toLocaleString("de-DE", { style: "currency", currency: "EUR" });
 const formatInputPrice = (n) => Number(n).toFixed(2).replace(".", ",");
 
-/** Parst sowohl "2.499,00" / "79,5" als auch "2499.00" -> Zahl >= 0 oder NaN */
-function parsePriceInput(raw) {
-  const s = String(raw ?? "").trim().replace(/\s|€/g, "");
+function parseNumberInput(raw, max = Infinity) {
+  const s = String(raw ?? "").trim().replace(/\s|€|%/g, "");
   if (!s) return NaN;
   const normalized = s.includes(",") ? s.replace(/\./g, "").replace(",", ".") : s;
   const n = Number(normalized);
-  return Number.isFinite(n) && n >= 0 ? round2(n) : NaN;
+  return Number.isFinite(n) && n >= 0 && n <= max ? round2(n) : NaN;
 }
+
+const isValidEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || "").trim());
+const isValidDocAddress = (a) => Boolean(a?.name?.trim() && a?.street?.trim() && a?.zipCode?.trim() && a?.city?.trim());
 
 const show = (...nodes) => app.replaceChildren(...nodes.flat().filter(Boolean));
 const message = (text, cls = "muted") => show(el("p", { class: cls }, text));
@@ -50,6 +67,27 @@ async function api(path, body) {
   return data;
 }
 
+function applyProviderSelection(key) {
+  const providers = state.data.providers || [];
+  const found = providers.find((p) => p.name === key);
+  if (found) {
+    state.selectedProviderKey = found.name;
+    state.providerName = found.name;
+    state.discountPercent = found.discountPercent;
+    state.rawDiscount = String(found.discountPercent).replace(".", ",");
+    state.docAddress = { ...found.documentAddress };
+    state.editingAddress = false;
+  } else {
+    state.selectedProviderKey = CUSTOM_PROVIDER;
+    state.providerName = state.data.order.detectedProvider || "";
+    const la = state.data.order.lessor?.address;
+    state.docAddress = la
+      ? { name: la.name || "", street: la.street || "", zipCode: la.zipCode || "", city: la.city || "", country: la.country || "DE" }
+      : { name: "", street: "", zipCode: "", city: "", country: "DE" };
+    state.editingAddress = true;
+  }
+}
+
 async function init() {
   const local = await fetch(chrome.runtime.getURL("config.local.json")).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
   const stored = await chrome.storage.local.get(["serverUrl", "apiKey"]);
@@ -61,11 +99,11 @@ async function init() {
     return message("Bitte zuerst Server-URL und API-Schlüssel unter „Einstellungen“ hinterlegen.", "warn");
   }
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id || !/^https:\/\//.test(tab.url || "")) {
+  if (!tab?.id || !/^https?:\/\//.test(tab.url || "")) {
     return message("Bitte im Leasingportal die Detailseite des Vorgangs öffnen.", "warn");
   }
   state.url = tab.url;
-  message("Seite wird ausgelesen …");
+  message("Seite wird ausgelesen & Artikel werden per KI zugeordnet …");
   try {
     const [{ result: text }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
@@ -73,6 +111,8 @@ async function init() {
     });
     state.data = await api("/leasing/extract", { url: tab.url, text });
     state.projectId = state.data.suggestedProjectId || "";
+    state.customerEmail = state.data.order.customer?.email || "";
+    applyProviderSelection(state.data.provider ? state.data.provider.name : CUSTOM_PROVIDER);
     state.rows = state.data.lines.map((l) => ({
       kind: l.kind,
       label: l.label,
@@ -103,26 +143,197 @@ function productSelect(row, catalog, onChange) {
 }
 
 function render() {
-  const { order, provider, catalog, projects = [], warnings, existing } = state.data;
+  const { order, providers = [], catalog, projects = [], warnings, existing } = state.data;
   const c = order.customer;
   const a = c.address;
-  const d = provider.documentAddress;
+  const portalLessor = order.lessor?.address;
 
-  // Leasing-Projekte fuer die 1-Klick-Auswahl ("Leasing Versand" / "Leasing Abholung")
   const leasingProjects = projects.filter((p) => /leasing/i.test(p.name) || /leasing/i.test(p.keyName));
   const selectableProjects = leasingProjects.length > 0 ? leasingProjects : projects;
 
-  // Statische Warnungen ohne die alte Summenwarnung (die wird unten live berechnet)
-  const staticWarnings = (warnings || []).filter((w) => !w.startsWith("Summe der Positionen"));
+  const staticWarnings = (warnings || []).filter(
+    (w) => !w.startsWith("Summe der Positionen") && !w.startsWith("Leasinggeber im Portal"),
+  );
 
+  const titleRef = el("div", { class: "ref" });
   const projectGroup = el("div", { class: "project-group" });
   const projectNote = el("div", { class: "note", style: "margin-top:4px;display:none" }, "Bitte Projekt für die Lagerzuordnung wählen.");
+  const providerBox = el("div");
+  const lessorBox = el("div", { class: "box" });
   const linesBody = el("tbody");
   const subtotalCell = el("td", { class: "num" });
   const discountCell = el("td", { class: "num" });
   const totalCell = el("td", { class: "num" });
   const diffWarn = el("div", { class: "warn", style: "display:none" });
   const button = el("button", { class: "primary", onclick: () => create(button) }, "Auftrag in Xentral anlegen");
+
+  const discountInput = el("input", {
+    type: "text",
+    inputmode: "decimal",
+    class: "pct",
+    value: state.rawDiscount,
+    title: "Händler-Einkaufsrabatt (%)",
+    oninput: (e) => {
+      state.rawDiscount = e.target.value;
+      state.discountPercent = parseNumberInput(state.rawDiscount, 50);
+      discountInput.classList.toggle("invalid", Number.isNaN(state.discountPercent));
+      recalculate();
+    },
+  });
+
+  function recalculate() {
+    titleRef.textContent = `${state.providerName || "Leasing"} · ${order.portalReference}`;
+    let grossSum = 0;
+    let hasInvalidPrice = false;
+    let hasMissingProduct = false;
+    const hasMissingProject = !state.projectId;
+    const hasInvalidDiscount = Number.isNaN(state.discountPercent);
+    const hasMissingProvider = !state.providerName.trim();
+    const hasMissingAddress = !isValidDocAddress(state.docAddress);
+    const hasInvalidEmail = !isValidEmail(state.customerEmail);
+
+    for (const row of state.rows) {
+      if (!row.productId) hasMissingProduct = true;
+      if (Number.isNaN(row.gross)) hasInvalidPrice = true;
+      else grossSum += row.gross * row.quantity;
+    }
+    grossSum = round2(grossSum);
+    const pct = hasInvalidDiscount ? 0 : state.discountPercent;
+    const discount = round2(grossSum * (pct / 100));
+    const netPayable = round2(grossSum - discount);
+
+    subtotalCell.textContent = eur(grossSum);
+    discountCell.textContent = eur(-discount);
+    totalCell.textContent = eur(netPayable);
+
+    if (!hasInvalidPrice && order.totalGross != null && Math.abs(grossSum - order.totalGross) > 0.01) {
+      const diff = round2(grossSum - order.totalGross);
+      diffWarn.style.display = "block";
+      diffWarn.textContent = `Abweichung vom Portal-Gesamtpreis (${eur(order.totalGross)}): Positionen ${eur(grossSum)} (${diff > 0 ? "+" : ""}${eur(diff)})`;
+    } else {
+      diffWarn.style.display = "none";
+    }
+
+    button.disabled =
+      existing ||
+      hasMissingProject ||
+      hasMissingProvider ||
+      hasMissingAddress ||
+      hasInvalidEmail ||
+      hasMissingProduct ||
+      hasInvalidPrice ||
+      hasInvalidDiscount ||
+      state.rows.length === 0;
+
+    button.textContent = existing
+      ? "Bereits in Xentral vorhanden"
+      : hasMissingProvider
+        ? "Bitte Leasinganbieter angeben"
+        : hasMissingAddress
+          ? "Bitte Rechnungsadresse vervollständigen"
+          : hasInvalidEmail
+            ? "Bitte Kunden-E-Mail prüfen"
+            : hasMissingProject
+              ? "Bitte Projekt auswählen"
+              : hasInvalidPrice || hasInvalidDiscount
+                ? "Bitte gültige Preise / Rabatt eingeben"
+                : hasMissingProduct
+                  ? "Bitte alle Artikel zuordnen"
+                  : "Auftrag in Xentral anlegen";
+  }
+
+  function renderProviderAndLessor() {
+    const providerSelect = el(
+      "select",
+      {
+        class: state.providerName.trim() ? "" : "missing",
+        onchange: (e) => {
+          applyProviderSelection(e.target.value);
+          discountInput.value = state.rawDiscount;
+          discountInput.classList.remove("invalid");
+          renderProviderAndLessor();
+          recalculate();
+        },
+      },
+      providers.map((p) =>
+        el("option", { value: p.name, selected: state.selectedProviderKey === p.name }, `${p.name} (${p.discountPercent} % Rabatt)`),
+      ),
+      el("option", { value: CUSTOM_PROVIDER, selected: state.selectedProviderKey === CUSTOM_PROVIDER }, "Anderer Anbieter / Manuell …"),
+    );
+
+    const customInput =
+      state.selectedProviderKey === CUSTOM_PROVIDER
+        ? el("input", {
+            type: "text",
+            class: `inline-input${state.providerName.trim() ? "" : " missing"}`,
+            placeholder: "Anbieter-Name (wird als Tag in Xentral gesetzt, z. B. Eurorad)",
+            value: state.providerName,
+            oninput: (e) => {
+              state.providerName = e.target.value;
+              e.target.classList.toggle("missing", !state.providerName.trim());
+              recalculate();
+            },
+          })
+        : null;
+
+    providerBox.replaceChildren(providerSelect, customInput);
+
+    // Rechnungsadresse (Leasinggeber)
+    const d = state.docAddress;
+    const differsFromPortal =
+      portalLessor?.name && portalLessor?.zipCode && (portalLessor.zipCode !== d.zipCode || portalLessor.name !== d.name);
+
+    if (!state.editingAddress && isValidDocAddress(d)) {
+      lessorBox.replaceChildren(
+        el("div", {}, `${d.name}, ${d.street}, ${d.zipCode} ${d.city}`),
+        differsFromPortal
+          ? el(
+              "div",
+              { class: "note", style: "margin-top:4px" },
+              `Im Portal steht: ${order.lessor.raw} · `,
+              el(
+                "a",
+                {
+                  href: "#",
+                  style: "color:#7a5200",
+                  onclick: (e) => {
+                    e.preventDefault();
+                    state.docAddress = {
+                      name: portalLessor.name || d.name,
+                      street: portalLessor.street,
+                      zipCode: portalLessor.zipCode,
+                      city: portalLessor.city,
+                      country: portalLessor.country || "DE",
+                    };
+                    renderProviderAndLessor();
+                    recalculate();
+                  },
+                },
+                "Portal-Adresse übernehmen",
+              ),
+            )
+          : null,
+      );
+    } else {
+      const mkField = (key, placeholder) =>
+        el("input", {
+          type: "text",
+          class: `inline-input${d[key]?.trim() ? "" : " missing"}`,
+          placeholder,
+          value: d[key] || "",
+          oninput: (e) => {
+            d[key] = e.target.value;
+            e.target.classList.toggle("missing", !d[key].trim());
+            recalculate();
+          },
+        });
+      lessorBox.replaceChildren(
+        mkField("name", "Firma Leasinggeber (z. B. PEAC (Germany) GmbH)"),
+        mkField("street", "Straße & Hausnr. / Postfach"),
+        el("div", { class: "addr-grid" }, mkField("zipCode", "PLZ"), mkField("city", "Ort"), mkField("country", "DE")),
+      );
+    }
+  }
 
   function renderProjectSelector() {
     const missingProject = !state.projectId;
@@ -147,45 +358,6 @@ function render() {
     );
   }
 
-  function recalculate() {
-    let grossSum = 0;
-    let hasInvalidPrice = false;
-    let hasMissingProduct = false;
-    const hasMissingProject = !state.projectId;
-
-    for (const row of state.rows) {
-      if (!row.productId) hasMissingProduct = true;
-      if (Number.isNaN(row.gross)) hasInvalidPrice = true;
-      else grossSum += row.gross * row.quantity;
-    }
-    grossSum = round2(grossSum);
-    const discount = round2(grossSum * (provider.discountPercent / 100));
-    const netPayable = round2(grossSum - discount);
-
-    subtotalCell.textContent = eur(grossSum);
-    discountCell.textContent = eur(-discount);
-    totalCell.textContent = eur(netPayable);
-
-    if (!hasInvalidPrice && order.totalGross != null && Math.abs(grossSum - order.totalGross) > 0.01) {
-      const diff = round2(grossSum - order.totalGross);
-      diffWarn.style.display = "block";
-      diffWarn.textContent = `Abweichung vom Portal-Gesamtpreis (${eur(order.totalGross)}): Positionen ${eur(grossSum)} (${diff > 0 ? "+" : ""}${eur(diff)})`;
-    } else {
-      diffWarn.style.display = "none";
-    }
-
-    button.disabled = existing || hasMissingProject || hasMissingProduct || hasInvalidPrice || state.rows.length === 0;
-    button.textContent = existing
-      ? "Bereits in Xentral vorhanden"
-      : hasMissingProject
-        ? "Bitte Projekt auswählen"
-        : hasInvalidPrice
-          ? "Bitte gültige Preise eingeben"
-          : hasMissingProduct
-            ? "Bitte alle Artikel zuordnen"
-            : "Auftrag in Xentral anlegen";
-  }
-
   function renderRows() {
     linesBody.replaceChildren(
       ...state.rows.map((row, idx) => {
@@ -205,7 +377,7 @@ function render() {
           title: "Bruttopreis laut Leasingvertrag (bei Bedarf anpassbar)",
           oninput: (e) => {
             row.rawPrice = e.target.value;
-            row.gross = parsePriceInput(row.rawPrice);
+            row.gross = parseNumberInput(row.rawPrice);
             priceInput.classList.toggle("invalid", Number.isNaN(row.gross));
             recalculate();
           },
@@ -278,13 +450,29 @@ function render() {
     "+ Position hinzufügen",
   );
 
+  // Kunden-E-Mail: falls auf der Portalseite vorhanden als Text, sonst editierbar
+  const emailNode = isValidEmail(c.email)
+    ? el("div", { class: "muted" }, c.email)
+    : el("input", {
+        type: "email",
+        class: `inline-input${isValidEmail(state.customerEmail) ? "" : " missing"}`,
+        placeholder: "Kunden-E-Mail eintragen …",
+        value: state.customerEmail,
+        oninput: (e) => {
+          state.customerEmail = e.target.value.trim();
+          e.target.classList.toggle("missing", !isValidEmail(state.customerEmail));
+          recalculate();
+        },
+      });
+
+  renderProviderAndLessor();
   renderProjectSelector();
   renderRows();
   recalculate();
 
   show(
-    el("div", { class: "ref" }, `${provider.name} · ${order.portalReference}`),
-    el("div", { class: "muted" }, [order.bikeModel, order.color, order.wheelSize, order.handoverDate && `Übernahme ${order.handoverDate}`].filter(Boolean).join(" · ")),
+    titleRef,
+    el("div", { class: "muted" }, [order.bikeModel, order.frameSize && `Gr. ${order.frameSize}`, order.color, order.wheelSize, order.handoverDate && `Übernahme ${order.handoverDate}`].filter(Boolean).join(" · ")),
     existing ? el("div", { class: "warn" }, "Dieser Vorgang existiert bereits in Xentral (Kundenbestellnummer).") : null,
     staticWarnings.map((w) => el("div", { class: "warn" }, w)),
 
@@ -292,22 +480,40 @@ function render() {
     projectGroup,
     projectNote,
 
+    el("h3", {}, "Leasinganbieter"),
+    providerBox,
+
+    el(
+      "h3",
+      {},
+      el("span", {}, "Rechnung an (Leasinggeber)"),
+      el(
+        "a",
+        {
+          onclick: (e) => {
+            e.preventDefault();
+            state.editingAddress = !state.editingAddress;
+            renderProviderAndLessor();
+          },
+        },
+        "Adresse bearbeiten",
+      ),
+    ),
+    lessorBox,
+
     el("h3", {}, "Kunde / Lieferadresse"),
     el("div", { class: "box" },
       el("div", {}, [c.salutation, c.firstName, c.lastName].filter(Boolean).join(" ")),
-      el("div", { class: "muted" }, c.email),
-      el("div", {}, a ? `${a.street}, ${a.zipCode} ${a.city} (${a.country})` : "– Adresse nicht erkannt –"),
+      emailNode,
+      el("div", {}, a ? `${a.street}, ${a.zipCode} ${a.city} (${a.country})` : "– Adresse nicht auf der Seite –"),
     ),
-
-    el("h3", {}, "Rechnung an (Leasinggeber)"),
-    el("div", { class: "box" }, `${d.name}, ${d.street}, ${d.zipCode} ${d.city}`),
 
     el("h3", {}, "Positionen (Portalpreise, anpassbar)"),
     el("table", {},
       linesBody,
       el("tfoot", {},
         el("tr", { class: "subtotal" }, el("td", {}, "Zwischensumme Positionen"), subtotalCell),
-        el("tr", { class: "discount" }, el("td", {}, `Leasing-Rabatt ${provider.discountPercent} %`), discountCell),
+        el("tr", { class: "discount" }, el("td", {}, "Leasing-Rabatt ", discountInput, "%"), discountCell),
         el("tr", { class: "total" }, el("td", {}, "Summe brutto"), totalCell),
       ),
     ),
@@ -322,10 +528,19 @@ async function create(button) {
   button.disabled = true;
   button.textContent = "Wird angelegt …";
   try {
+    const updatedOrder = {
+      ...order,
+      customer: { ...order.customer, email: state.customerEmail },
+    };
     const result = await api("/leasing/create", {
       url: state.url,
-      order,
+      order: updatedOrder,
       projectId: state.projectId,
+      providerConfig: {
+        name: state.providerName.trim(),
+        discountPercent: state.discountPercent,
+        documentAddress: state.docAddress,
+      },
       lines: state.rows.map((r) => ({
         kind: r.kind,
         label: r.label,
