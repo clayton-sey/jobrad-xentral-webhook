@@ -19,6 +19,24 @@ td .cat { font-size: 11px; color: #888; }
 td .note { font-size: 11px; color: #a35a00; margin-top: 2px; }
 select { width: 100%; margin-top: 4px; font-size: 12px; padding: 4px; }
 select.missing, input.missing { border: 2px solid #e0a000; background: #fffbf0; }
+.combo { position: relative; margin-top: 4px; }
+button.combo-btn { width: 100%; margin: 0; padding: 5px 24px 5px 8px; border: 1px solid #c8c8cc; border-radius: 5px; background: #fff; color: #1d1d1f; font-size: 12px; text-align: left; cursor: pointer; position: relative; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.combo-btn:hover { border-color: #888; }
+button.combo-btn.missing { border: 2px solid #e0a000; background: #fffbf0; color: #7a5200; }
+button.combo-btn::after { content: "▾"; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); color: #666; font-size: 11px; pointer-events: none; }
+.combo-panel { position: absolute; left: 0; right: 0; top: calc(100% + 3px); z-index: 50; background: #fff; border: 1px solid #bbb; border-radius: 7px; box-shadow: 0 8px 24px rgba(0,0,0,.18); overflow: hidden; }
+.combo-panel.drop-up { top: auto; bottom: calc(100% + 3px); }
+.combo-search-wrap { padding: 6px; border-bottom: 1px solid #eee; background: #fafafa; }
+input.combo-search { width: 100%; padding: 5px 8px; font-size: 12px; border: 1px solid #ccc; border-radius: 5px; background: #fff; }
+input.combo-search:focus { outline: none; border-color: #111; }
+.combo-list { max-height: 200px; overflow-y: auto; padding: 3px 0; }
+.combo-group { padding: 4px 9px 2px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #999; }
+.combo-opt { padding: 5px 9px; font-size: 12px; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.combo-opt:hover, .combo-opt.focused { background: #111; color: #fff; }
+.combo-opt.selected { font-weight: 600; background: #f0f4ff; color: #111; }
+.combo-opt.selected:hover, .combo-opt.selected.focused { background: #111; color: #fff; }
+.combo-opt .sku { font-size: 11px; opacity: 0.65; white-space: nowrap; }
+.combo-empty { padding: 10px; font-size: 12px; color: #888; text-align: center; }
 .row-flex { display: flex; gap: 6px; align-items: center; }
 .row-flex > * { flex: 1; }
 input.inline-input { width: 100%; padding: 5px 7px; font-size: 12.5px; border: 1px solid #ccc; border-radius: 4px; margin-top: 4px; }

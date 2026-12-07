@@ -150,16 +150,164 @@ async function init() {
   }
 }
 
-function productSelect(row, catalog, onChange) {
+let closeActiveCombo = null;
+document.addEventListener("mousedown", (e) => {
+  if (closeActiveCombo && !e.target.closest(".combo")) closeActiveCombo();
+});
+
+const normSearch = (s) =>
+  String(s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ß/g, "ss");
+
+function productSelect(row, catalog, onSelect) {
+  const byId = new Map(catalog.map((p) => [p.id, p]));
   const candidateIds = new Set(row.candidates.map((c) => c.id));
-  const opt = (p) => el("option", { value: p.id, selected: p.id === row.productId }, `${p.name} (${p.number})`);
-  return el(
-    "select",
-    { class: row.productId ? "" : "missing", onchange: onChange },
-    el("option", { value: "", selected: !row.productId }, "– Artikel wählen –"),
-    row.candidates.length ? el("optgroup", { label: "Vorschläge" }, row.candidates.map(opt)) : null,
-    el("optgroup", { label: "Alle Artikel" }, catalog.filter((p) => !candidateIds.has(p.id)).map(opt)),
+  const restSorted = catalog
+    .filter((p) => !candidateIds.has(p.id))
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name, "de"));
+
+  const labelFor = (id) => {
+    const p = byId.get(id);
+    return p ? `${p.name} (${p.number})` : "– Artikel wählen –";
+  };
+
+  const trigger = el(
+    "button",
+    { type: "button", class: `combo-btn${row.productId ? "" : " missing"}`, title: labelFor(row.productId) },
+    labelFor(row.productId),
   );
+  const wrap = el("div", { class: "combo" }, trigger);
+
+  let panel = null;
+  function close() {
+    if (panel) {
+      panel.remove();
+      panel = null;
+    }
+    if (closeActiveCombo === close) closeActiveCombo = null;
+  }
+
+  function choose(id) {
+    close();
+    trigger.textContent = labelFor(id);
+    trigger.title = labelFor(id);
+    trigger.classList.toggle("missing", !id);
+    onSelect(id);
+  }
+
+  function open() {
+    if (panel) {
+      close();
+      return;
+    }
+    if (closeActiveCombo) closeActiveCombo();
+    closeActiveCombo = close;
+
+    const searchInput = el("input", {
+      type: "text",
+      class: "combo-search",
+      placeholder: "Artikel oder SKU suchen …",
+    });
+    const listEl = el("div", { class: "combo-list" });
+
+    // Nach oben oeffnen, falls unten im Popup wenig Platz ist
+    const rect = trigger.getBoundingClientRect();
+    const dropUp = window.innerHeight - rect.bottom < 230 && rect.top > 230;
+    panel = el("div", { class: `combo-panel${dropUp ? " drop-up" : ""}` }, el("div", { class: "combo-search-wrap" }, searchInput), listEl);
+
+    let visibleItems = [];
+    let focusIdx = -1;
+
+    function updateFocus() {
+      const nodes = listEl.querySelectorAll(".combo-opt");
+      nodes.forEach((n, i) => {
+        n.classList.toggle("focused", i === focusIdx);
+        if (i === focusIdx) n.scrollIntoView({ block: "nearest" });
+      });
+    }
+
+    function renderList() {
+      const terms = normSearch(searchInput.value).split(/\s+/).filter(Boolean);
+      const matches = (p) => {
+        if (terms.length === 0) return true;
+        const hay = normSearch(`${p.name} ${p.number}`);
+        return terms.every((t) => hay.includes(t));
+      };
+
+      const cands = row.candidates.filter(matches);
+      const others = restSorted.filter(matches);
+      visibleItems = [...cands, ...others];
+      focusIdx = visibleItems.length > 0 && terms.length > 0 ? 0 : -1;
+
+      const mkOpt = (p) =>
+        el(
+          "div",
+          {
+            class: `combo-opt${p.id === row.productId ? " selected" : ""}`,
+            onclick: () => choose(p.id),
+          },
+          el("span", {}, p.name),
+          el("span", { class: "sku" }, p.number),
+        );
+
+      const children = [];
+      if (terms.length === 0 && row.productId) {
+        children.push(
+          el(
+            "div",
+            { class: "combo-opt", style: "color:#888;border-bottom:1px solid #f2f2f2", onclick: () => choose("") },
+            el("span", {}, "– Auswahl zurücksetzen –"),
+          ),
+        );
+      }
+      if (cands.length > 0) {
+        children.push(el("div", { class: "combo-group" }, "Vorschläge"), ...cands.map(mkOpt));
+      }
+      if (others.length > 0) {
+        children.push(el("div", { class: "combo-group" }, cands.length > 0 ? "Alle Artikel" : "Artikel"), ...others.map(mkOpt));
+      }
+      if (visibleItems.length === 0) {
+        children.push(el("div", { class: "combo-empty" }, "Kein passender Artikel gefunden."));
+      }
+      listEl.replaceChildren(...children);
+      updateFocus();
+    }
+
+    searchInput.addEventListener("input", renderList);
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (visibleItems.length > 0) {
+          focusIdx = (focusIdx + 1) % visibleItems.length;
+          updateFocus();
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (visibleItems.length > 0) {
+          focusIdx = focusIdx <= 0 ? visibleItems.length - 1 : focusIdx - 1;
+          updateFocus();
+        }
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const pick = visibleItems[focusIdx >= 0 ? focusIdx : 0];
+        if (pick) choose(pick.id);
+      }
+    });
+
+    renderList();
+    wrap.append(panel);
+    searchInput.focus();
+  }
+
+  trigger.addEventListener("click", open);
+  return wrap;
 }
 
 function render() {
@@ -495,9 +643,8 @@ function render() {
     linesBody.replaceChildren(
       ...state.rows.map((row, idx) => {
         const noteEl = row.note ? el("div", { class: "note", style: row.productId ? "display:none" : "" }, row.note) : null;
-        const sel = productSelect(row, catalog, (e) => {
-          row.productId = e.target.value;
-          sel.classList.toggle("missing", !row.productId);
+        const sel = productSelect(row, catalog, (selectedId) => {
+          row.productId = selectedId;
           if (noteEl) noteEl.style.display = row.productId ? "none" : "";
           recalculate();
         });
