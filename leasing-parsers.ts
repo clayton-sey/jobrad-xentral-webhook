@@ -289,76 +289,141 @@ ${pageText.slice(0, 35000)}`;
 
 const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
-let cachedModel: string | null = null;
+let lastHealthyModel: string | null = null;
+let discoveredPool: { at: number; models: string[] } | null = null;
 
-async function discoverFlashModel(apiKey: string): Promise<string | null> {
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const TRANSIENT_STATUS = new Set([408, 429, 500, 502, 503, 504]);
+
+async function getGeminiModelPool(apiKey: string): Promise<string[]> {
+  const defaults = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3-flash", "gemini-3.5-pro"];
+  if (discoveredPool && Date.now() - discoveredPool.at < 30 * 60 * 1000) {
+    return orderPool(discoveredPool.models);
+  }
   try {
     const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
       headers: { "x-goog-api-key": apiKey },
+      signal: AbortSignal.timeout(5000),
     });
-    if (!res.ok) return null;
+    if (!res.ok) return orderPool(defaults);
     const data: any = await res.json();
-    const candidates: string[] = (data?.models ?? [])
+    const all: string[] = (data?.models ?? [])
       .filter((m: any) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
       .map((m: any) => String(m.name || "").replace(/^models\//, ""))
-      .filter((n: string) => /^gemini-[0-9.]+-flash(-lite)?$/i.test(n));
-    candidates.sort().reverse(); // neueste Versionsnummer zuerst
-    return candidates[0] ?? null;
+      .filter((n: string) => /^gemini-[0-9.]+-(flash|flash-lite|pro)$/i.test(n));
+
+    if (all.length === 0) return orderPool(defaults);
+    // Flash vor Flash-Lite vor Pro, innerhalb jeweils neueste Version zuerst
+    const rank = (m: string) => (/-flash$/i.test(m) ? 0 : /-flash-lite$/i.test(m) ? 1 : 2);
+    all.sort((a, b) => rank(a) - rank(b) || b.localeCompare(a));
+    discoveredPool = { at: Date.now(), models: all };
+    return orderPool(all);
   } catch {
-    return null;
+    return orderPool(defaults);
   }
+}
+
+function orderPool(pool: string[]): string[] {
+  return Array.from(
+    new Set([process.env.GEMINI_MODEL, lastHealthyModel, ...pool].filter((x): x is string => Boolean(x))),
+  );
+}
+
+async function callOpenAiFallback(prompt: string): Promise<any | null> {
+  const openAiKey = process.env.OPENAI_API_KEY;
+  if (!openAiKey) return null;
+  const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${openAiKey}` },
+    signal: AbortSignal.timeout(25000),
+    body: JSON.stringify({
+      model,
+      temperature: 0,
+      response_format: { type: "json_object" },
+      messages: [
+        {
+          role: "system",
+          content:
+            "Antworte ausschließlich mit einem validen JSON-Objekt mit den Feldern: detectedProvider, portalReference, bikeModel, frameSize, wheelSize, color, modelYear, customerSalutation, customerFirstName, customerLastName, customerEmail, customerStreet, customerZip, customerCity, customerCountry, items (Array aus {kind, name, category, gross, quantity, matchedProductId, candidateProductIds, note}), totalGross, handoverDate, lessorName, lessorStreet, lessorZip, lessorCity, lessorCountry.",
+        },
+        { role: "user", content: prompt },
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(`OpenAI-Fallback-Fehler ${res.status}: ${await res.text()}`);
+  const json: any = await res.json();
+  const raw = json?.choices?.[0]?.message?.content;
+  return raw ? JSON.parse(raw) : null;
 }
 
 export async function callGeminiJson(prompt: string, schema: object): Promise<any> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
+    const oa = await callOpenAiFallback(prompt);
+    if (oa) return oa;
     throw new ParseError("GEMINI_API_KEY ist auf dem Server (Railway) noch nicht hinterlegt – wird für KI-Auslesen & KI-Zubehör-Mapping benötigt.");
   }
 
-  const candidates = Array.from(
-    new Set([process.env.GEMINI_MODEL, cachedModel, "gemini-3.5-flash-lite", "gemini-3.5-flash"].filter((x): x is string => Boolean(x))),
-  );
-
+  const models = await getGeminiModelPool(apiKey);
+  const dead404 = new Set<string>();
   let lastErr = "";
-  const tryModel = async (model: string) => {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json", responseSchema: schema, temperature: 0 },
-      }),
-    });
-    return res;
-  };
 
-  for (const model of candidates) {
-    const res = await tryModel(model);
-    if (res.ok) {
-      cachedModel = model;
-      const json: any = await res.json();
-      const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!raw) throw new ParseError("KI hat keine Daten geliefert.");
-      return JSON.parse(raw);
+  // Bis zu 2 Durchlaeufe ueber verschiedene Gemini-Modell-Pools (umgeht 503 High-Demand-Spitzen einzelner Modelle sofort)
+  for (let round = 0; round < 2; round++) {
+    if (round > 0) await sleep(1000 + Math.floor(Math.random() * 500));
+    for (const model of models) {
+      if (dead404.has(model)) continue;
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+          signal: AbortSignal.timeout(20000),
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: "application/json", responseSchema: schema, temperature: 0 },
+          }),
+        });
+        if (res.ok) {
+          lastHealthyModel = model;
+          const json: any = await res.json();
+          const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (!raw) throw new ParseError("KI hat keine Daten geliefert.");
+          return JSON.parse(raw);
+        }
+        const errBody = await res.text();
+        lastErr = `Gemini (${model}) ${res.status}: ${errBody}`;
+        if (res.status === 404) {
+          dead404.add(model);
+          if (lastHealthyModel === model) lastHealthyModel = null;
+          continue;
+        }
+        if (TRANSIENT_STATUS.has(res.status)) {
+          console.warn(`[gemini] ${model} returned ${res.status} (high demand / rate limit), failing over to next model...`);
+          if (lastHealthyModel === model) lastHealthyModel = null;
+          continue;
+        }
+        throw new Error(lastErr);
+      } catch (err: any) {
+        if (err instanceof ParseError) throw err;
+        // Timeout / Netzwerkfehler -> naechstes Modell probieren
+        if (err?.name === "TimeoutError" || err?.name === "AbortError" || err?.code === "ECONNRESET") {
+          lastErr = `Gemini (${model}) Timeout`;
+          console.warn(`[gemini] ${model} timed out, failing over to next model...`);
+          continue;
+        }
+        throw err;
+      }
     }
-    lastErr = `Gemini-Fehler ${res.status}: ${await res.text()}`;
-    if (res.status !== 404) throw new Error(lastErr);
   }
 
-  // Falls alle konfigurierten Modellnamen veraltet sind, aktuelles Flash-Modell automatisch abfragen
-  const discovered = await discoverFlashModel(apiKey);
-  if (discovered && !candidates.includes(discovered)) {
-    const res = await tryModel(discovered);
-    if (res.ok) {
-      cachedModel = discovered;
-      const json: any = await res.json();
-      const raw = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!raw) throw new ParseError("KI hat keine Daten geliefert.");
-      return JSON.parse(raw);
-    }
-    lastErr = `Gemini-Fehler ${res.status}: ${await res.text()}`;
-  }
-  throw new Error(lastErr || "Kein verfügbares Gemini-Modell gefunden.");
+  // Optionaler Zweitanbieter-Fallback (falls OPENAI_API_KEY in Railway gesetzt ist)
+  const oa = await callOpenAiFallback(prompt);
+  if (oa) return oa;
+
+  throw new Error(
+    "Alle Gemini-Modelle sind aktuell durch hohe Auslastung (503/429) überlastet. Bitte in wenigen Sekunden auf „Erneut versuchen“ klicken (Tipp: Pay-as-you-go / Billing in Google AI Studio aktivieren für garantierte Prioritäts-Kapazität).",
+  );
 }
 
 export async function parseWithAI(text: string, provider: string, catalog: CatalogEntry[] = []): Promise<LeasingOrder> {

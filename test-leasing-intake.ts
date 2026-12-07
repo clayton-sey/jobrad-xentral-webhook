@@ -77,6 +77,7 @@ async function endpoints() {
 
   const posted: any[] = [];
   const masterAddresses: any[] = [];
+  let geminiCalls = 0;
   const activeLargeId = products.find((p: any) => p.name === "Clayton O2 - Active - Large (60)")!.id;
   const brooksBundleId = products.find((p: any) => p.name === "Brooks B67, Brown - E-Bike Bundle")!.id;
   const gpsId = products.find((p: any) => p.name === "GPS-Tracker")!.id;
@@ -85,6 +86,25 @@ async function endpoints() {
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = String(input);
     if (url.includes("generativelanguage.googleapis.com")) {
+      if (url.endsWith("/v1beta/models")) {
+        return new Response(
+          JSON.stringify({
+            models: [
+              { name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-3.5-flash", supportedGenerationMethods: ["generateContent"] },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      geminiCalls++;
+      // Erster Aufruf simuliert 503 High Demand -> muss automatisch auf naechstes Modell wechseln!
+      if (geminiCalls === 1) {
+        return new Response(JSON.stringify({ error: { code: 503, message: "This model is currently experiencing high demand.", status: "UNAVAILABLE" } }), {
+          status: 503,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       const aiPayload = {
         detectedProvider: "Jobrad",
         portalReference: "FHA-9999999",

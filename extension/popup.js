@@ -146,7 +146,10 @@ async function init() {
     }));
     render();
   } catch (err) {
-    message(err.message, "error");
+    show(
+      el("div", { class: "error" }, err.message),
+      el("button", { class: "primary", onclick: () => init() }, "Erneut versuchen"),
+    );
   }
 }
 

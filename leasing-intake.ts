@@ -89,6 +89,29 @@ function auth(req: Request, res: Response, next: NextFunction) {
 export const leasingRouter = express.Router();
 leasingRouter.use(cors, auth);
 
+// ─── 15-Minuten-Cache fuer KI-Extraktionen (spart erneute KI-Aufrufe beim Wieder-Oeffnen des Popups) ───
+
+const EXTRACT_TTL_MS = 15 * 60 * 1000;
+const extractCache = new Map<string, { at: number; order: LeasingOrder; lines: any[] }>();
+
+function getCachedExtract(key: string) {
+  const hit = extractCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > EXTRACT_TTL_MS) {
+    extractCache.delete(key);
+    return null;
+  }
+  return hit;
+}
+
+function setCachedExtract(key: string, order: LeasingOrder, lines: any[]) {
+  if (extractCache.size >= 100) {
+    const oldest = extractCache.keys().next().value;
+    if (oldest) extractCache.delete(oldest);
+  }
+  extractCache.set(key, { at: Date.now(), order, lines });
+}
+
 // ─── POST /leasing/extract ──────────────────────────────────────────
 
 leasingRouter.post("/extract", async (req: Request, res: Response) => {
@@ -101,14 +124,22 @@ leasingRouter.post("/extract", async (req: Request, res: Response) => {
     const providers = loadProviders();
     const portal = findPortal(url);
 
+    const cacheKey = crypto.createHash("sha256").update(`${url}\n${text}`).digest("hex");
+    const cached = getCachedExtract(cacheKey);
+
     let order: LeasingOrder;
     let lines;
-    if (portal?.parser === "businessbike") {
+    if (cached) {
+      order = structuredClone(cached.order);
+      lines = structuredClone(cached.lines);
+    } else if (portal?.parser === "businessbike") {
       order = parseBusinessBike(text, portal.provider);
       lines = await aiMatchUnresolvedAccessories(mapOrder(order, products), products);
+      setCachedExtract(cacheKey, order, lines);
     } else {
       order = await parseWithAI(text, portal?.provider ?? "", products);
       lines = mapOrder(order, products);
+      setCachedExtract(cacheKey, order, lines);
     }
 
     const matchedProvider =
