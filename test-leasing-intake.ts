@@ -199,7 +199,7 @@ async function endpoints() {
     assert.equal(o.bodyOutroduction, "Keine Rechnung im Sinne des § 14 UStG. Die Abrechnung erfolgt durch Gutschrift des Leasinggebers.");
     assert.equal(o.address.id, "777");
     assert.equal(o.documentAddress.name, "PEAC (Germany) GmbH");
-    assert.deepEqual(o.deviatingShipToAddress, { name: "Erika Musterfrau", street: "Musterstraße 12", zipCode: "47058", city: "Duisburg", country: "DE" });
+    assert.deepEqual(o.deviatingShipToAddress, { name: "Erika Musterfrau", street: "Musterstraße 12", zipCode: "47058", city: "Duisburg", country: "DE", email: "erika.musterfrau@example.com" });
     assert.equal(masterAddresses.length, 1);
     assert.deepEqual(masterAddresses[0], { type: "masterdata", name: "Erika Musterfrau", street: "Musterstraße 12", zip: "47058", city: "Duisburg", country: "DE" });
     assert.deepEqual(o.tags.map((t: any) => t.title), ["Business Bike"]);
@@ -239,7 +239,7 @@ async function endpoints() {
     assert.equal(jrPosted.internalDesignation, "Max Mustermann");
     assert.equal(jrPosted.bodyOutroduction, "Keine Rechnung im Sinne des § 14 UStG. Die Abrechnung erfolgt durch Gutschrift des Leasinggebers.");
     assert.equal(jrPosted.documentAddress.name, "JobRad GmbH");
-    assert.deepEqual(jrPosted.deviatingShipToAddress, { name: "Max Mustermann", country: "DE" });
+    assert.deepEqual(jrPosted.deviatingShipToAddress, { name: "Max Mustermann", country: "DE", email: "max@example.com" });
     assert.deepEqual(jrPosted.tags.map((t: any) => t.title), ["Jobrad", "Lieferadresse klären"]);
     assert.equal(masterAddresses.length, 1); // bei ungeklaerter Lieferadresse kein Masterdata-Write
     assert.deepEqual(jrPosted.project, { id: "7" });

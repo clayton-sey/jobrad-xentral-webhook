@@ -298,8 +298,9 @@ leasingRouter.post("/create", async (req: Request, res: Response) => {
           zipCode: a.zipCode.trim(),
           city: a.city.trim(),
           country: cleanCountry,
+          email,
         }
-      : { name: customerFullName, country: "DE" };
+      : { name: customerFullName, country: "DE", email };
 
     const isLeasingProject = /leasing/i.test(selectedProject.name) || /leasing/i.test(selectedProject.keyName);
 
