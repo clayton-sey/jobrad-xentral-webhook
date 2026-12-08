@@ -15,6 +15,7 @@ import {
   OFFER_BIKES,
   PORTAL_DIRECTORY,
   findPortalDirectoryEntry,
+  getLiveOfferCatalog,
   isJobradProvider,
   resolveBikePreset,
 } from "./leasing-offer-catalog";
@@ -57,7 +58,10 @@ function loadStore(): Map<string, LeasingInquiry> {
       const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
-          if (item?.id) memoryStore.set(String(item.id), item as LeasingInquiry);
+          if (item?.id) {
+            if (item.bike?.color === "Silber") item.bike.color = "";
+            memoryStore.set(String(item.id), item as LeasingInquiry);
+          }
         }
       }
     }
@@ -184,6 +188,11 @@ async function syncTypeformAndReconcileJobrad(
   const store = loadStore();
   let changed = false;
 
+  // Live-Xentral-Preise auch auf neue Typeform-Entwuerfe anwenden
+  const liveCat = await getLiveOfferCatalog();
+  const bikeBySku = new Map(liveCat.bikes.map((b) => [b.sku, b]));
+  const accBySku = new Map(liveCat.accessories.map((a) => [a.sku, a]));
+
   // 1) Neue Typeform-Antworten ziehen (falls Token vorhanden)
   if (tfToken) {
     try {
@@ -217,6 +226,18 @@ async function syncTypeformAndReconcileJobrad(
             form_id: formId,
             ...(cachedFormDef ? { definition: { fields: cachedFormDef.fields } } : {}),
           });
+          const lb = bikeBySku.get(parsed.bike.sku);
+          if (lb) {
+            parsed.bike.priceGross = lb.priceGross;
+            parsed.bike.listPriceGross = lb.listPriceGross;
+          }
+          for (const a of parsed.accessories) {
+            const la = accBySku.get(a.sku);
+            if (la) {
+              a.priceGross = la.priceGross;
+              a.listPriceGross = la.listPriceGross;
+            }
+          }
           if (!store.has(parsed.id)) {
             store.set(parsed.id, parsed);
             changed = true;
@@ -225,6 +246,13 @@ async function syncTypeformAndReconcileJobrad(
       }
     } catch (err) {
       console.warn("[offers] Auto-Typeform-Sync Hinweis:", err);
+    }
+  }
+
+  for (const inq of store.values()) {
+    if (inq.bike?.color === "Silber") {
+      inq.bike.color = "";
+      changed = true;
     }
   }
 
@@ -307,13 +335,16 @@ offersRouter.get("/", async (req: Request, res: Response) => {
   const tfToken = extractTypeformToken(req);
   const force = req.query.force === "1";
 
-  await syncTypeformAndReconcileJobrad(tfToken, overrideCreds, force);
+  const [, liveCatalog] = await Promise.all([
+    syncTypeformAndReconcileJobrad(tfToken, overrideCreds, force),
+    getLiveOfferCatalog(),
+  ]);
 
   res.json({
     inquiries: listInquiries(),
     catalog: {
-      bikes: OFFER_BIKES,
-      accessories: OFFER_ACCESSORIES,
+      bikes: liveCatalog.bikes,
+      accessories: liveCatalog.accessories,
       portals: PORTAL_DIRECTORY,
     },
     jobradConfigured: isJobradConfigured() || Boolean(overrideCreds),
@@ -817,7 +848,7 @@ export function buildHeuristicAutofillPlan(inquiry: LeasingInquiry, fields: Scan
     } else if (/laufrad|radgröße|wheel\s*size|zoll/.test(hay)) {
       assign("28", "Laufradgröße", ['28"', "28 Zoll", "28"]);
     } else if (/farbe|color/.test(hay)) {
-      assign(inquiry.bike.color, "Farbe", [inquiry.bike.color, "Silber", "Silver"]);
+      if (inquiry.bike.color) assign(inquiry.bike.color, "Farbe", [inquiry.bike.color]);
     } else if (/typ|kategorie|fahrradtyp|radtyp|bike\s*type/.test(hay)) {
       assign("Pedelec", "Fahrradtyp", ["Pedelec", "E-Bike", "Pedelec bis 25", "City E-Bike", "Urban E-Bike"]);
     } else if (/uvp|listenpreis|list\s*price/.test(hay)) {

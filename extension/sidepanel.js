@@ -127,7 +127,7 @@ async function loadAll(keepFlash = false, forceSync = false) {
   }
   await loadSettings();
   if (!state.settings.serverUrl || !state.settings.apiKey) {
-    setChildren(app, el("div", { class: "alert alert-warn" }, "Bitte zuerst Server-URL und API-Schlüssel über ⚙ Einstellungen hinterlegen."));
+    setChildren(app, el("div", { class: "alert alert-warn" }, "Bitte zuerst Server-URL und API-Schlüssel über Einstellungen hinterlegen."));
     return;
   }
 
@@ -141,6 +141,9 @@ async function loadAll(keepFlash = false, forceSync = false) {
     // Falls Server nach Deploy leer gestartet ist, lokales Backup zuruecksynchronisieren
     const cachedWrap = await chrome.storage.local.get([LOCAL_CACHE_KEY]);
     const cached = Array.isArray(cachedWrap[LOCAL_CACHE_KEY]) ? cachedWrap[LOCAL_CACHE_KEY] : [];
+    for (const c of cached) {
+      if (c?.bike?.color === "Silber") c.bike.color = "";
+    }
     const serverIds = new Set(state.inquiries.map((i) => i.id));
     const missingOnServer = cached.filter((c) => c?.id && !serverIds.has(c.id));
     if (missingOnServer.length > 0) {
@@ -235,9 +238,9 @@ function renderToolsBox() {
     ),
     el("div", { class: "muted small", style: "margin:4px 0 6px" }, "1-Klick-Testanfrage in der Vorschau öffnen (sendet noch nichts ab!):"),
     el("div", { class: "chips" },
-      el("button", { type: "button", class: "chip", onclick: () => createTestPreset("jobrad", "JobRad-Test") }, "⚡ Test: JobRad (inkl. Korb)"),
-      el("button", { type: "button", class: "chip", onclick: () => createTestPreset("businessbike", "BusinessBike-Test") }, "✨ Test: Business Bike"),
-      el("button", { type: "button", class: "chip", onclick: () => createTestPreset("bikeleasing", "Bikeleasing-Test") }, "✨ Test: Bikeleasing.de"),
+      el("button", { type: "button", class: "chip", onclick: () => createTestPreset("jobrad", "JobRad-Test") }, "Test: JobRad (inkl. Korb)"),
+      el("button", { type: "button", class: "chip", onclick: () => createTestPreset("businessbike", "BusinessBike-Test") }, "Test: Business Bike"),
+      el("button", { type: "button", class: "chip", onclick: () => createTestPreset("bikeleasing", "Bikeleasing-Test") }, "Test: Bikeleasing.de"),
     ),
     state.webhookUrl
       ? el(
@@ -332,7 +335,7 @@ function renderList() {
             el(
               "div",
               { class: "row-between" },
-              el("span", { class: `badge ${jr ? "badge-jobrad" : "badge-portal"}` }, jr ? "⚡ JobRad (API)" : `✨ ${inq.provider}`),
+              el("span", { class: `badge ${jr ? "badge-jobrad" : "badge-portal"}` }, jr ? "JobRad (API)" : inq.provider),
               el(
                 "div",
                 { style: "display:flex;gap:5px;align-items:center" },
@@ -348,11 +351,11 @@ function renderList() {
                           e.stopPropagation();
                           inq.status = "sent";
                           await saveInquiry(inq, true);
-                          showToast("Als erledigt markiert ✓");
+                          showToast("Als erledigt markiert");
                           render();
                         },
                       },
-                      "✓ Erledigt",
+                      "Erledigt",
                     )
                   : null,
                 el(
@@ -361,7 +364,7 @@ function renderList() {
                   isCanceled
                     ? "Storniert"
                     : inq.status === "sent"
-                      ? inq.jobrad?.offerNumber || inq.manualPortalRef || "Gesendet ✓"
+                      ? inq.jobrad?.offerNumber || inq.manualPortalRef || "Gesendet"
                       : "Offen",
                 ),
               ),
@@ -511,7 +514,7 @@ async function runPortalAutofill(inq, btn) {
       },
     });
 
-    state.flashOk = `✓ ${filledCount} Felder auf der Seite ausgefüllt (grün markiert). Bei mehrseitigen Formularen einfach auf der nächsten Seite erneut klicken!`;
+    state.flashOk = `${filledCount} Felder auf der Seite ausgefüllt (grün markiert). Bei mehrseitigen Formularen einfach auf der nächsten Seite erneut klicken.`;
     render();
   } catch (err) {
     state.flashError = err.message;
@@ -541,7 +544,7 @@ function renderDetail(inq) {
         render();
       }
     },
-  }, "💾 Änderungen speichern");
+  }, "Änderungen speichern");
 
   function markDirty() {
     state.dirty = true;
@@ -564,7 +567,7 @@ function renderDetail(inq) {
       },
     },
     providerOptions.map((p) =>
-      el("option", { value: p, selected: p === inq.provider }, isJobrad(p) ? "Jobrad (Direkte API-Anbindung ⚡)" : `${p} (Portal-Assistent ✨)`),
+      el("option", { value: p, selected: p === inq.provider }, isJobrad(p) ? "Jobrad (Direkte API-Anbindung)" : `${p} (Portal-Assistent)`),
     ),
   );
 
@@ -993,28 +996,9 @@ function mkChip(keyLabel, value, highlight = false) {
 
 function renderJobradCockpit(inq) {
   const jrState = inq.jobrad || {};
-  const elig = jrState.eligibility;
   const hasOffer = Boolean(jrState.offerId);
   const isEditable = !hasOffer || jrState.statusCode === "draft";
   const isCanceled = jrState.statusCode === "canceled";
-
-  async function runEligibility(btn) {
-    btn.disabled = true;
-    btn.textContent = "Prüfe bei JobRad …";
-    state.flashError = "";
-    try {
-      if (state.dirty) inq = await saveInquiry(inq, true);
-      const res = await api(`/leasing/offers/${encodeURIComponent(inq.id)}/jobrad/eligibility`, "POST", {
-        email: inq.customer.email,
-        customerType: inq.customerType,
-      });
-      replaceInquiryInState(res.inquiry);
-      render();
-    } catch (err) {
-      state.flashError = err.message;
-      render();
-    }
-  }
 
   async function runSendOrUpdate(btn) {
     const isUpd = Boolean(inq.jobrad?.offerId && inq.jobrad?.statusCode === "draft");
@@ -1031,8 +1015,8 @@ function renderJobradCockpit(inq) {
       replaceInquiryInState(res.inquiry);
       state.flashOk =
         res.mode === "updated"
-          ? `✓ JobRad-Angebot ${res.inquiry.jobrad?.offerNumber} wurde direkt per API aktualisiert!`
-          : `✓ JobRad-Angebot ${res.inquiry.jobrad?.offerNumber} erstellt & an ${inq.customer.email} zugestellt!`;
+          ? `JobRad-Angebot ${res.inquiry.jobrad?.offerNumber} wurde direkt per API aktualisiert.`
+          : `JobRad-Angebot ${res.inquiry.jobrad?.offerNumber} erstellt und an ${inq.customer.email} zugestellt.`;
       render();
     } catch (err) {
       state.flashError = err.message;
@@ -1046,7 +1030,7 @@ function renderJobradCockpit(inq) {
     try {
       const res = await api(`/leasing/offers/${encodeURIComponent(inq.id)}/jobrad/refresh`, "POST", {});
       replaceInquiryInState(res.inquiry);
-      showToast("JobRad-Status aktualisiert ✓");
+      showToast("JobRad-Status aktualisiert");
       render();
     } catch (err) {
       state.flashError = err.message;
@@ -1072,57 +1056,25 @@ function renderJobradCockpit(inq) {
   return el(
     "div",
     {},
-    el("h3", { class: "sec" }, "JobRad Connect API (kein Portal-Login nötig)"),
+    el("h3", { class: "sec" }, "JobRad API"),
     el(
       "div",
       { class: "card" },
-      // Vorab-Check
-      elig
-        ? el(
-            "div",
-            { class: `alert ${elig.eligible ? "alert-ok" : "alert-info"}`, style: "margin-top:0" },
-            el(
-              "div",
-              { style: "font-weight:600" },
-              elig.registered && elig.eligible
-                ? "✓ Kunde ist bei JobRad registriert & leasingberechtigt"
-                : elig.eligible
-                  ? "✓ Kunde/Arbeitgeber ist leasingberechtigt (noch nicht im Portal registriert)"
-                  : "ℹ Kunde aktuell noch nicht mit registriertem JobRad-Konto verknüpft (Angebot kann trotzdem gesendet werden)",
-            ),
-            elig.policyLabels?.length
-              ? el("div", { class: "small", style: "margin-top:3px" }, elig.policyLabels.join(" · "))
-              : null,
-          )
-        : null,
-      el(
-        "button",
-        {
-          type: "button",
-          class: "btn-secondary",
-          style: "margin-bottom:8px",
-          onclick: (e) => runEligibility(e.currentTarget),
-        },
-        elig ? "↻ Arbeitgeber- & LRV-Check erneut ausführen" : "🔍 Vorab prüfen: Ist Kunde / Arbeitgeber bei JobRad berechtigt?",
-      ),
-
-      // Status-Box nach Versand
       hasOffer
         ? el(
             "div",
-            { class: `alert ${isCanceled ? "alert-err" : "alert-ok"}` },
+            { class: `alert ${isCanceled ? "alert-err" : "alert-ok"}`, style: "margin-top:0" },
             el(
               "div",
               { class: "row-between" },
               el("strong", { style: "font-size:13.5px" }, `${jrState.offerNumber || "JobRad-Angebot"}${jrState.offerCode ? ` · Code ${jrState.offerCode}` : ""}`),
-              el("button", { type: "button", class: "link-btn", onclick: (e) => runRefresh(e.currentTarget) }, "↻ Status aktualisieren"),
+              el("button", { type: "button", class: "link-btn", onclick: (e) => runRefresh(e.currentTarget) }, "Status aktualisieren"),
             ),
             el("div", { style: "margin-top:3px" }, jrState.statusTextDe || jrState.statusCode),
             jrState.infos?.length ? el("div", { class: "small muted", style: "margin-top:3px" }, jrState.infos.join(" · ")) : null,
           )
         : null,
 
-      // Hauptbutton Senden / Aktualisieren
       !isCanceled && isEditable
         ? el(
             "button",
@@ -1132,14 +1084,13 @@ function renderJobradCockpit(inq) {
               onclick: (e) => runSendOrUpdate(e.currentTarget),
             },
             hasOffer
-              ? `💾 Geändertes Angebot per API an JobRad übertragen (${jrState.offerNumber})`
-              : `🚀 Freigeben & Angebot (${eur(calcTotalGross(inq))}) an JobRad senden`,
+              ? `Geändertes Angebot an JobRad übertragen (${jrState.offerNumber})`
+              : `Freigeben & Angebot (${eur(calcTotalGross(inq))}) an JobRad senden`,
           )
         : !isCanceled
           ? el("div", { class: "muted small" }, "Der Kunde hat den Antrag bereits gestartet – das Angebot ist bei JobRad daher nicht mehr editierbar.")
           : null,
 
-      // Stornieren (ohne Login!)
       hasOffer && !isCanceled && isEditable
         ? el(
             "div",
@@ -1207,7 +1158,7 @@ function renderNonApiPortalCockpit(inq, portalEntry) {
                 }
               },
             },
-            `🌐 ${inq.provider} Händlerportal öffnen ↗`,
+            `Händlerportal ${inq.provider} öffnen`,
           )
         : null,
 
@@ -1218,7 +1169,7 @@ function renderNonApiPortalCockpit(inq, portalEntry) {
           class: "btn-primary",
           onclick: (e) => runPortalAutofill(inq, e.currentTarget),
         },
-        "✨ Sichtbare Formularfelder auf dieser Seite ausfüllen",
+        "Sichtbare Formularfelder auf dieser Seite ausfüllen",
       ),
       el("div", { class: "muted small", style: "margin-top:5px" }, "Funktioniert auch Schritt für Schritt über mehrseitige Portal-Formulare. Oder einzelne Werte per Klick kopieren:"),
 
@@ -1260,7 +1211,7 @@ function renderNonApiPortalCockpit(inq, portalEntry) {
               render();
             },
           },
-          inq.status === "sent" ? "↩ Wieder als ‚Offen‘ markieren" : `✓ Angebot in ${inq.provider} abgeschickt (erledigt)`,
+          inq.status === "sent" ? "Wieder als Offen markieren" : `Angebot in ${inq.provider} abgeschickt (erledigt)`,
         ),
       ),
     ),

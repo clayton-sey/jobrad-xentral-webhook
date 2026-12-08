@@ -87,6 +87,7 @@ assert.equal(jrApiPayload.product.bidexCode, "123010");
 assert.equal(jrApiPayload.product.brandName, "Clayton");
 assert.equal(jrApiPayload.product.modelName, "Clayton O2 - Comfort");
 assert.equal(jrApiPayload.product.size, "Large (55)");
+assert.equal(jrApiPayload.product.color, null, "Farbe muss leer (null) sein");
 assert.equal(jrApiPayload.product.priceGross, 2499);
 assert.equal(jrApiPayload.accessory.length, 3, "Nur 3 leasingfaehige Zubehoerteile duerfen an JobRad gehen");
 assert.equal(jrApiPayload.accessory[0].priceGross, 0);

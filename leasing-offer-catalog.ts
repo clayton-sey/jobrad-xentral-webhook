@@ -52,7 +52,7 @@ export const OFFER_BIKES: OfferBikePreset[] = [
     driveManufacturer: "Bafang",
     batteryCapacity: "360",
     wheelSize: '28"',
-    color: "Silber",
+    color: "",
     priceGross: 2499,
     listPriceGross: 2499,
   },
@@ -70,7 +70,7 @@ export const OFFER_BIKES: OfferBikePreset[] = [
     driveManufacturer: "Bafang",
     batteryCapacity: "360",
     wheelSize: '28"',
-    color: "Silber",
+    color: "",
     priceGross: 2499,
     listPriceGross: 2499,
   },
@@ -88,7 +88,7 @@ export const OFFER_BIKES: OfferBikePreset[] = [
     driveManufacturer: "Bafang",
     batteryCapacity: "360",
     wheelSize: '28"',
-    color: "Silber",
+    color: "",
     priceGross: 2499,
     listPriceGross: 2499,
   },
@@ -106,7 +106,7 @@ export const OFFER_BIKES: OfferBikePreset[] = [
     driveManufacturer: "Bafang",
     batteryCapacity: "360",
     wheelSize: '28"',
-    color: "Silber",
+    color: "",
     priceGross: 2499,
     listPriceGross: 2499,
   },
@@ -348,15 +348,125 @@ export function resolveBikePreset(modelLabel: string | undefined, sizeLabel: str
   );
 }
 
-export function resolveAccessoryPreset(label: string): OfferAccessoryPreset | null {
+export function resolveAccessoryPreset(label: string, catalogList: OfferAccessoryPreset[] = OFFER_ACCESSORIES): OfferAccessoryPreset | null {
   const target = normKey(label);
   if (!target) return null;
-  for (const preset of OFFER_ACCESSORIES) {
+  for (const preset of catalogList) {
     if (normKey(preset.sku) === target || normKey(preset.modelName) === target) return preset;
     if (preset.typeformLabels.some(l => normKey(l) === target)) return preset;
   }
-  for (const preset of OFFER_ACCESSORIES) {
+  for (const preset of catalogList) {
     if (preset.typeformLabels.some(l => target.includes(normKey(l)) || normKey(l).includes(target))) return preset;
   }
   return null;
+}
+
+// ─── Live-Abgleich mit der Xentral-Artikelschnittstelle (Preise & neue Zubehoer-Artikel, 10 Min. Cache) ───
+
+import { SkuMapper } from "./sku-mapper";
+
+let liveXentralCache: {
+  at: number;
+  bikes: OfferBikePreset[];
+  accessories: OfferAccessoryPreset[];
+} | null = null;
+
+function inferBidexFromName(name: string): { bidexCode: string | null; categoryLabel: string; jobradLeasable: boolean } {
+  const n = name.toLowerCase();
+  if (/korb|baskit/.test(n)) return { bidexCode: null, categoryLabel: "Korb", jobradLeasable: false };
+  if (/rahmenschloss.*kette|6950.*kette/.test(n)) return { bidexCode: "301542", categoryLabel: "Rahmenschloss & Einsteckkette", jobradLeasable: true };
+  if (/rahmenschloss|6950/.test(n)) return { bidexCode: "301540", categoryLabel: "Rahmenschloss", jobradLeasable: true };
+  if (/einsteckkette/.test(n)) return { bidexCode: "301541", categoryLabel: "Einsteckkette", jobradLeasable: true };
+  if (/schloss|goose|yarnit|iven|orbit|texlock/.test(n)) return { bidexCode: "301550", categoryLabel: "Schloss", jobradLeasable: true };
+  if (/gepäckträger|gepaecktraeger/.test(n)) return { bidexCode: "208050", categoryLabel: "Gepäckträger", jobradLeasable: true };
+  if (/gps|tracker/.test(n)) return { bidexCode: "301370", categoryLabel: "GPS Diebstahlschutz", jobradLeasable: true };
+  if (/sattel|brooks\s+[bc]\d+|essenza/.test(n)) return { bidexCode: "206010", categoryLabel: "Sattel", jobradLeasable: true };
+  if (/griff|ergo|slender/.test(n)) return { bidexCode: "205030", categoryLabel: "Griffe", jobradLeasable: true };
+  if (/lenkererhöhung|vorbau/.test(n)) return { bidexCode: "205020", categoryLabel: "Vorbau", jobradLeasable: true };
+  if (/lenker/.test(n)) return { bidexCode: "205010", categoryLabel: "Lenker", jobradLeasable: true };
+  if (/akku/.test(n)) return { bidexCode: "202222", categoryLabel: "Zweitakku", jobradLeasable: true };
+  if (/rücklicht|scheinwerfer|licht/.test(n)) return { bidexCode: "207070", categoryLabel: "Beleuchtung", jobradLeasable: true };
+  if (/spc\+|phone|handlebar mount/.test(n)) return { bidexCode: "301391", categoryLabel: "Halterung", jobradLeasable: true };
+  return { bidexCode: "208050", categoryLabel: "Zubehör", jobradLeasable: true };
+}
+
+export async function getLiveOfferCatalog(): Promise<{ bikes: OfferBikePreset[]; accessories: OfferAccessoryPreset[] }> {
+  if (liveXentralCache && Date.now() - liveXentralCache.at < 10 * 60 * 1000) {
+    return { bikes: liveXentralCache.bikes, accessories: liveXentralCache.accessories };
+  }
+  const url = process.env.XENTRAL_API_URL;
+  const token = process.env.XENTRAL_API_TOKEN;
+  if (!url || !token) {
+    return { bikes: OFFER_BIKES, accessories: OFFER_ACCESSORIES };
+  }
+
+  try {
+    const raw = await new SkuMapper(url, token).getXentralProducts();
+    const bySku = new Map<string, any>();
+    for (const p of raw) {
+      const sku = String(p?.number ?? "").trim();
+      if (sku && !/container$/i.test(sku)) bySku.set(sku, p);
+    }
+
+    const bikes = OFFER_BIKES.map((b) => {
+      const xp = bySku.get(b.sku);
+      const gross = Number(xp?.salesPriceGross?.amount);
+      if (Number.isFinite(gross) && gross > 0) {
+        return { ...b, priceGross: Math.round(gross * 100) / 100, listPriceGross: Math.max(b.listPriceGross, Math.round(gross * 100) / 100) };
+      }
+      return b;
+    });
+
+    const knownSkus = new Set(OFFER_ACCESSORIES.map((a) => a.sku));
+    const accessories: OfferAccessoryPreset[] = OFFER_ACCESSORIES.map((a) => {
+      const xp = bySku.get(a.sku);
+      const gross = Number(xp?.salesPriceGross?.amount);
+      if (Number.isFinite(gross) && gross > 0) {
+        const rounded = Math.round(gross * 100) / 100;
+        return { ...a, priceGross: rounded, listPriceGross: Math.max(rounded, a.listPriceGross) };
+      }
+      return a;
+    });
+
+    // Weitere aktive Zubehoer-Artikel aus Xentral ergaenzen (ohne Einzelpreis-Dubletten, Versand, Rabatt, Service)
+    const skipSkus = new Set(["1000005", "CLY10191", "CLY10192", "CLYIW", "1012", "1013", "1014", "1015", "1017", "1018", "CLY10221", "CLY10222", ...bikes.map(b => b.sku)]);
+    for (const p of raw) {
+      const sku = String(p?.number ?? "").trim();
+      const name = String(p?.name ?? "").trim();
+      if (!sku || !name || knownSkus.has(sku) || skipSkus.has(sku) || /container$/i.test(sku)) continue;
+      if (/- Einzelpreis$/i.test(name) && bySku.has(sku.replace(/-S$/i, "-B"))) continue;
+      const gross = Number(p?.salesPriceGross?.amount);
+      if (!Number.isFinite(gross) || gross <= 0) continue;
+
+      const cleanName = name.replace(/\s*-\s*(E-Bike Bundle|Einzelpreis|Standard)$/i, "").trim();
+      const inferred = inferBidexFromName(cleanName);
+      const brand =
+        /brooks/i.test(cleanName) ? "Brooks" :
+        /abus/i.test(cleanName) ? "Abus" :
+        /texlock/i.test(cleanName) ? "Texlock" :
+        /racktime/i.test(cleanName) ? "Racktime" :
+        /lightskin/i.test(cleanName) ? "LightSkin" :
+        /selle royal/i.test(cleanName) ? "Selle Royal" :
+        /spc\+/i.test(cleanName) ? "SP Connect" :
+        String(p?.manufacturerName || "Clayton").replace(/\s+Bikes$/i, "").trim() || "Clayton";
+
+      accessories.push({
+        sku,
+        typeformLabels: [cleanName, name],
+        brandName: brand,
+        modelName: cleanName.replace(new RegExp(`^${brand}\\s+`, "i"), "").trim() || cleanName,
+        categoryLabel: inferred.categoryLabel,
+        bidexCode: inferred.bidexCode,
+        jobradLeasable: inferred.jobradLeasable,
+        priceGross: Math.round(gross * 100) / 100,
+        listPriceGross: Math.round(gross * 100) / 100,
+      });
+    }
+
+    liveXentralCache = { at: Date.now(), bikes, accessories };
+    return { bikes, accessories };
+  } catch (err) {
+    console.warn("[offers] Konnte Live-Xentral-Preise nicht laden, nutze Katalog-Fallback:", err);
+    return { bikes: OFFER_BIKES, accessories: OFFER_ACCESSORIES };
+  }
 }
