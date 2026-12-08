@@ -7,7 +7,10 @@
 <body>
   <header>
     <strong>An Xentral senden</strong>
-    <a href="#" id="open-options">Einstellungen</a>
+    <div style="display:flex;gap:8px;align-items:center">
+      <button type="button" id="open-sidepanel" class="hdr-pill">📋 Angebote erstellen <span id="open-count" class="hdr-badge" style="display:none">0</span></button>
+      <a href="#" id="open-options">Einstellungen</a>
+    </div>
   </header>
   <main id="app"><p class="muted">Lade …</p></main>
   <script src="popup.js"></script>

@@ -1,12 +1,16 @@
 {
   "manifest_version": 3,
-  "name": "Clayton Leasing → Xentral",
-  "version": "0.1.0",
-  "description": "Überträgt Leasing-Vorgänge aus den Händlerportalen per Klick als Auftrag nach Xentral.",
+  "name": "Clayton Leasing Cockpit & Xentral",
+  "version": "0.2.0",
+  "description": "Leasing-Angebote aus Typeform erstellen (JobRad API + Autofill für alle Portale) & angenommene Aufträge nach Xentral senden.",
   "action": {
     "default_popup": "popup.html",
-    "default_title": "An Xentral senden"
+    "default_title": "Clayton Leasing Cockpit"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
   },
   "options_page": "options.html",
-  "permissions": ["activeTab", "scripting", "storage"]
+  "permissions": ["activeTab", "scripting", "storage", "sidePanel", "tabs"],
+  "host_permissions": ["https://*/*", "http://*/*"]
 }

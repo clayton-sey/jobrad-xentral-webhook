@@ -1,13 +1,24 @@
 import express from 'express';
 import dotenv from 'dotenv';
 import { leasingRouter } from './leasing-intake';
+import { typeformWebhookRouter } from './leasing-offers';
 
 dotenv.config();
 
 const app = express();
-app.use(express.json({ limit: '512kb' }));
+app.use(
+  express.json({
+    limit: '1mb',
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }),
+);
 
-// Alle Leasing-Portale (inkl. Jobrad, Business Bike, Bikeleasing, ...) -> Chrome-Erweiterung "An Xentral senden"
+// Typeform Leasing-Formular Webhook -> legt neue Angebots-Entwuerfe im Side-Panel an
+app.use('/webhook/typeform', typeformWebhookRouter);
+
+// Chrome-Erweiterung: Side-Panel (Angebote erstellen) + Popup ("An Xentral senden")
 app.use('/leasing', leasingRouter);
 
 // Alter Jobrad-/Tag-Cronjob ist abgeschaltet (laeuft jetzt komplett ueber die Chrome-Erweiterung)

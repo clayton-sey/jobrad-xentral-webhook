@@ -2,16 +2,26 @@
 <html lang="de">
 <head>
   <meta charset="utf-8" />
-  <title>Clayton Leasing → Xentral – Einstellungen</title>
+  <title>Clayton Leasing Cockpit – Einstellungen</title>
   <link rel="stylesheet" href="popup.css" />
-  <style>body { width: auto; max-width: 480px; padding: 16px; }</style>
+  <style>body { width: auto; max-width: 520px; padding: 16px; }</style>
 </head>
 <body>
-  <h2>Einstellungen</h2>
+  <h2>Clayton Leasing Cockpit – Einstellungen</h2>
   <label for="serverUrl">Server-URL (jobrad-agent auf Railway)</label>
   <input id="serverUrl" type="url" placeholder="https://jobrad-xentral-webhook-production.up.railway.app" />
+
   <label for="apiKey">API-Schlüssel (LEASING_INTAKE_API_KEY)</label>
   <input id="apiKey" type="password" />
+
+  <hr style="margin:18px 0;border:0;border-top:1px solid #e5e5e5" />
+  <div class="muted" style="font-size:12px;margin-bottom:6px">Optionaler Fallback, falls JOBRAD_CLIENT_ID / JOBRAD_CLIENT_SECRET nicht in Railway hinterlegt sind:</div>
+  <label for="jobradClientId">JobRad Connect Client-ID</label>
+  <input id="jobradClientId" type="text" style="width:100%;padding:7px;font-size:13px" placeholder="clayton-bikes-gmbh" />
+
+  <label for="jobradClientSecret">JobRad Connect Client-Secret</label>
+  <input id="jobradClientSecret" type="password" />
+
   <button id="save" class="primary">Speichern</button>
   <p id="status" class="muted"></p>
   <script src="options.js"></script>

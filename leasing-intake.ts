@@ -15,6 +15,7 @@ import { parseBusinessBike, parseWithAI, ParseError } from "./leasing-parsers";
 import type { LeasingOrder, Portal } from "./leasing-parsers";
 import { getCatalog, getProjects, mapOrder, aiMatchUnresolvedAccessories, checkOrder, norm, round2, DISCOUNT_SKU } from "./leasing-mapper";
 import { XentralService } from "./xentral";
+import { offersRouter } from "./leasing-offers";
 
 export interface Provider {
   triggerTag: string;
@@ -66,8 +67,8 @@ function cors(req: Request, res: Response, next: NextFunction) {
   const origin = req.headers.origin;
   if (origin && origin.startsWith("chrome-extension://")) {
     res.setHeader("Access-Control-Allow-Origin", origin);
-    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
-    res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Jobrad-Client-Id, X-Jobrad-Client-Secret");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     res.setHeader("Vary", "Origin");
   }
   if (req.method === "OPTIONS") { res.sendStatus(204); return; }
@@ -88,6 +89,7 @@ function auth(req: Request, res: Response, next: NextFunction) {
 
 export const leasingRouter = express.Router();
 leasingRouter.use(cors, auth);
+leasingRouter.use("/offers", offersRouter);
 
 // ─── 15-Minuten-Cache fuer KI-Extraktionen (spart erneute KI-Aufrufe beim Wieder-Oeffnen des Popups) ───
 

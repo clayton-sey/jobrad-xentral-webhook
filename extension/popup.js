@@ -28,6 +28,38 @@ document.getElementById("open-options").addEventListener("click", (e) => {
   chrome.runtime.openOptionsPage();
 });
 
+document.getElementById("open-sidepanel")?.addEventListener("click", async () => {
+  try {
+    const win = await chrome.windows.getCurrent();
+    if (chrome.sidePanel?.open && win?.id != null) {
+      await chrome.sidePanel.open({ windowId: win.id });
+      window.close();
+    }
+  } catch (err) {
+    console.warn("Side-Panel konnte nicht geöffnet werden:", err);
+  }
+});
+
+async function refreshOpenOffersBadge() {
+  try {
+    const { serverUrl, apiKey } = state.settings || {};
+    if (!serverUrl || !apiKey) return;
+    const res = await fetch(serverUrl.replace(/\/+$/, "") + "/leasing/offers", {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const openCount = (data.inquiries || []).filter((i) => i.status === "open").length;
+    const badge = document.getElementById("open-count");
+    if (badge && openCount > 0) {
+      badge.textContent = String(openCount);
+      badge.style.display = "inline-block";
+    }
+  } catch {
+    // ignore badge fetch errors
+  }
+}
+
 function el(tag, attrs = {}, ...children) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -110,6 +142,7 @@ async function init() {
   if (!state.settings.serverUrl || !state.settings.apiKey) {
     return message("Bitte zuerst Server-URL und API-Schlüssel unter „Einstellungen“ hinterlegen.", "warn");
   }
+  refreshOpenOffersBadge();
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id || !/^https?:\/\//.test(tab.url || "")) {
     return message("Bitte im Leasingportal die Detailseite des Vorgangs öffnen.", "warn");
