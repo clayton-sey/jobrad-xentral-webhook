@@ -357,6 +357,14 @@ export async function getJobradOffer(
   return mapJobradResponseToState(res?.data, prev);
 }
 
+export async function listRecentJobradOffers(
+  perPage = 50,
+  overrideCreds?: Partial<JobradCredentials>,
+): Promise<any[]> {
+  const res = await jobradFetch(`/v2/offers?perPage=${perPage}`, { method: "GET" }, overrideCreds);
+  return Array.isArray(res?.data) ? res.data : [];
+}
+
 export async function cancelJobradOffer(
   offerId: string,
   cancelReason:

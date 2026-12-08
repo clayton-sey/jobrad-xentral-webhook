@@ -33,6 +33,8 @@ import {
   createJobradOffer,
   getJobradOffer,
   isJobradConfigured,
+  listRecentJobradOffers,
+  mapJobradResponseToState,
   updateJobradOffer,
 } from "./jobrad-connect";
 import { callGeminiJson } from "./leasing-parsers";
@@ -165,7 +167,135 @@ function extractOverrideJobradCreds(req: Request) {
   return clientId && clientSecret ? { clientId, clientSecret } : undefined;
 }
 
-offersRouter.get("/", (req: Request, res: Response) => {
+function extractTypeformToken(req: Request): string {
+  return String(req.headers["x-typeform-token"] || req.body?.typeformToken || process.env.TYPEFORM_API_TOKEN || "").trim();
+}
+
+let lastAutoSyncAt = 0;
+let cachedFormDef: { at: number; formId: string; fields: any[] } | null = null;
+
+async function syncTypeformAndReconcileJobrad(
+  tfToken: string,
+  overrideJobradCreds?: { clientId: string; clientSecret: string },
+  force = false,
+): Promise<void> {
+  if (!force && Date.now() - lastAutoSyncAt < 30_000) return;
+  lastAutoSyncAt = Date.now();
+  const store = loadStore();
+  let changed = false;
+
+  // 1) Neue Typeform-Antworten ziehen (falls Token vorhanden)
+  if (tfToken) {
+    try {
+      const formId = String(process.env.TYPEFORM_FORM_ID || "XoFRHsaH").trim();
+      if (!cachedFormDef || cachedFormDef.formId !== formId || Date.now() - cachedFormDef.at > 30 * 60 * 1000) {
+        const fRes = await fetch(`https://api.typeform.com/forms/${encodeURIComponent(formId)}`, {
+          headers: { Authorization: `Bearer ${tfToken}` },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (fRes.ok) {
+          const fJson: any = await fRes.json();
+          if (Array.isArray(fJson?.fields)) {
+            cachedFormDef = { at: Date.now(), formId, fields: fJson.fields };
+          }
+        }
+      }
+
+      const rRes = await fetch(
+        `https://api.typeform.com/forms/${encodeURIComponent(formId)}/responses?page_size=25&completed=true`,
+        {
+          headers: { Authorization: `Bearer ${tfToken}` },
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      if (rRes.ok) {
+        const rJson: any = await rRes.json();
+        for (const item of rJson?.items ?? []) {
+          if (!Array.isArray(item?.answers) || item.answers.length === 0) continue;
+          const parsed = parseTypeformSubmission({
+            ...item,
+            form_id: formId,
+            ...(cachedFormDef ? { definition: { fields: cachedFormDef.fields } } : {}),
+          });
+          if (!store.has(parsed.id)) {
+            store.set(parsed.id, parsed);
+            changed = true;
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("[offers] Auto-Typeform-Sync Hinweis:", err);
+    }
+  }
+
+  // 2) JobRad-Anfragen gegen echte JobRad-Angebote abgleichen (erkennt auch manuell im Portal erstellte Angebote!)
+  if (isJobradConfigured() || overrideJobradCreds) {
+    try {
+      const recentOffers = await listRecentJobradOffers(50, overrideJobradCreds);
+      const byExternalId = new Map<string, any>();
+      const byEmail = new Map<string, any[]>();
+
+      for (const o of recentOffers) {
+        if (o?.externalOfferId && o.externalOfferId !== "n/a") {
+          byExternalId.set(String(o.externalOfferId), o);
+        }
+        const em = String(o?.customerEmail ?? "").trim().toLowerCase();
+        if (em) {
+          const arr = byEmail.get(em) ?? [];
+          arr.push(o);
+          byEmail.set(em, arr);
+        }
+      }
+
+      for (const inq of store.values()) {
+        if (!isJobradProvider(inq.provider)) continue;
+        const extKey = inq.jobrad?.externalOfferId || `cly-${inq.id}`;
+        let matched = byExternalId.get(extKey);
+
+        if (!matched && !inq.jobrad?.offerId) {
+          const em = inq.customer.email.trim().toLowerCase();
+          const candidates = byEmail.get(em) ?? [];
+          const minTime = new Date(inq.submittedAt).getTime() - 48 * 3600 * 1000;
+          const valid = candidates
+            .filter((o) => {
+              const t = o?.createdAt ? new Date(o.createdAt).getTime() : Infinity;
+              return !Number.isFinite(minTime) || t >= minTime;
+            })
+            .sort((a, b) => {
+              const aCanc = a?.status?.current?.code === "canceled" ? 1 : 0;
+              const bCanc = b?.status?.current?.code === "canceled" ? 1 : 0;
+              if (aCanc !== bCanc) return aCanc - bCanc;
+              return String(b?.createdAt ?? "").localeCompare(String(a?.createdAt ?? ""));
+            });
+          matched = valid[0];
+        } else if (!matched && inq.jobrad?.offerId) {
+          matched = recentOffers.find((o) => String(o?.id) === inq.jobrad?.offerId);
+        }
+
+        if (matched) {
+          const nextJr = mapJobradResponseToState(matched, inq.jobrad);
+          const wasOpen = inq.status === "open";
+          const prevStatus = inq.jobrad?.statusCode;
+          const prevNum = inq.jobrad?.offerNumber;
+          inq.jobrad = nextJr;
+          if (inq.status === "open") {
+            inq.status = "sent";
+            inq.sentAt = matched.createdAt || new Date().toISOString();
+          }
+          if (wasOpen || prevStatus !== nextJr.statusCode || prevNum !== nextJr.offerNumber) {
+            changed = true;
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("[offers] Auto-JobRad-Reconcile Hinweis:", err);
+    }
+  }
+
+  if (changed) saveStore();
+}
+
+offersRouter.get("/", async (req: Request, res: Response) => {
   const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https");
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || "");
   const token = process.env.TYPEFORM_WEBHOOK_TOKEN || process.env.LEASING_INTAKE_API_KEY || "";
@@ -174,6 +304,11 @@ offersRouter.get("/", (req: Request, res: Response) => {
     : "";
 
   const overrideCreds = extractOverrideJobradCreds(req);
+  const tfToken = extractTypeformToken(req);
+  const force = req.query.force === "1";
+
+  await syncTypeformAndReconcileJobrad(tfToken, overrideCreds, force);
+
   res.json({
     inquiries: listInquiries(),
     catalog: {
@@ -182,8 +317,32 @@ offersRouter.get("/", (req: Request, res: Response) => {
       portals: PORTAL_DIRECTORY,
     },
     jobradConfigured: isJobradConfigured() || Boolean(overrideCreds),
+    typeformSyncConfigured: Boolean(tfToken),
     webhookUrl,
   });
+});
+
+// Proxy fuer Company-Bike QR-Code Datei aus Typeform (benoetigt Typeform Bearer Auth)
+offersRouter.get("/:id/qr", async (req: Request, res: Response) => {
+  try {
+    const inquiry = loadStore().get(String(req.params.id));
+    const url = inquiry?.portalMeta?.companyBikeQrUrl;
+    if (!url) { res.status(404).json({ error: "Kein QR-Code hinterlegt." }); return; }
+    const tfToken = extractTypeformToken(req);
+    const imgRes = await fetch(url, {
+      headers: tfToken ? { Authorization: `Bearer ${tfToken}` } : {},
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!imgRes.ok) {
+      res.status(imgRes.status).json({ error: `QR-Code konnte nicht von Typeform geladen werden (${imgRes.status}).` });
+      return;
+    }
+    const ct = imgRes.headers.get("content-type") || "image/jpeg";
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    res.json({ ok: true, dataUrl: `data:${ct};base64,${buf.toString("base64")}` });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message ?? "QR-Code Fehler" });
+  }
 });
 
 // Stellt im Browser zwischengespeicherte Anfragen wieder her, falls der Railway-Container neu gestartet wurde

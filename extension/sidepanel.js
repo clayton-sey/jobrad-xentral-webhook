@@ -72,7 +72,7 @@ async function copyText(text, label) {
 }
 
 document.getElementById("btn-options").addEventListener("click", () => chrome.runtime.openOptionsPage());
-document.getElementById("btn-refresh").addEventListener("click", () => loadAll());
+document.getElementById("btn-refresh").addEventListener("click", () => loadAll(false, true));
 document.getElementById("btn-tools").addEventListener("click", () => {
   state.showTools = !state.showTools;
   document.getElementById("btn-tools").classList.toggle("active", state.showTools);
@@ -81,22 +81,26 @@ document.getElementById("btn-tools").addEventListener("click", () => {
 
 async function loadSettings() {
   const local = await fetch(chrome.runtime.getURL("config.local.json")).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
-  const stored = await chrome.storage.local.get(["serverUrl", "apiKey", "jobradClientId", "jobradClientSecret"]);
+  const stored = await chrome.storage.local.get(["serverUrl", "apiKey", "jobradClientId", "jobradClientSecret", "typeformToken"]);
   state.settings = {
     serverUrl: stored.serverUrl || local.serverUrl || "https://jobrad-xentral-webhook-production.up.railway.app",
     apiKey: stored.apiKey || local.apiKey || "",
     jobradClientId: stored.jobradClientId || local.jobradClientId || "",
     jobradClientSecret: stored.jobradClientSecret || local.jobradClientSecret || "",
+    typeformToken: stored.typeformToken || local.typeformToken || "",
   };
 }
 
 async function api(path, method = "GET", body = undefined) {
-  const { serverUrl, apiKey, jobradClientId, jobradClientSecret } = state.settings;
+  const { serverUrl, apiKey, jobradClientId, jobradClientSecret, typeformToken } = state.settings;
   const headers = { Authorization: `Bearer ${apiKey}` };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (jobradClientId && jobradClientSecret) {
     headers["X-Jobrad-Client-Id"] = jobradClientId;
     headers["X-Jobrad-Client-Secret"] = jobradClientSecret;
+  }
+  if (typeformToken) {
+    headers["X-Typeform-Token"] = typeformToken;
   }
   const res = await fetch(serverUrl.replace(/\/+$/, "") + path, {
     method,
@@ -116,7 +120,7 @@ async function backupInquiriesLocally(inquiries) {
   }
 }
 
-async function loadAll(keepFlash = false) {
+async function loadAll(keepFlash = false, forceSync = false) {
   if (!keepFlash) {
     state.flashError = "";
     state.flashOk = "";
@@ -128,7 +132,7 @@ async function loadAll(keepFlash = false) {
   }
 
   try {
-    const data = await api("/leasing/offers", "GET");
+    const data = await api(`/leasing/offers${forceSync ? "?force=1" : ""}`, "GET");
     state.catalog = data.catalog || { bikes: [], accessories: [], portals: [] };
     state.jobradConfigured = Boolean(data.jobradConfigured);
     state.webhookUrl = data.webhookUrl || "";
@@ -330,13 +334,36 @@ function renderList() {
               { class: "row-between" },
               el("span", { class: `badge ${jr ? "badge-jobrad" : "badge-portal"}` }, jr ? "⚡ JobRad (API)" : `✨ ${inq.provider}`),
               el(
-                "span",
-                { class: `badge ${isCanceled ? "badge-canceled" : inq.status === "sent" ? "badge-sent" : "badge-open"}` },
-                isCanceled
-                  ? "Storniert"
-                  : inq.status === "sent"
-                    ? inq.jobrad?.offerNumber || inq.manualPortalRef || "Gesendet ✓"
-                    : "Offen",
+                "div",
+                { style: "display:flex;gap:5px;align-items:center" },
+                inq.status === "open"
+                  ? el(
+                      "button",
+                      {
+                        type: "button",
+                        class: "chip",
+                        style: "padding:1px 7px;font-size:10.5px",
+                        title: "Als bereits versendet / erledigt abhaken",
+                        onclick: async (e) => {
+                          e.stopPropagation();
+                          inq.status = "sent";
+                          await saveInquiry(inq, true);
+                          showToast("Als erledigt markiert ✓");
+                          render();
+                        },
+                      },
+                      "✓ Erledigt",
+                    )
+                  : null,
+                el(
+                  "span",
+                  { class: `badge ${isCanceled ? "badge-canceled" : inq.status === "sent" ? "badge-sent" : "badge-open"}` },
+                  isCanceled
+                    ? "Storniert"
+                    : inq.status === "sent"
+                      ? inq.jobrad?.offerNumber || inq.manualPortalRef || "Gesendet ✓"
+                      : "Offen",
+                ),
               ),
             ),
             el("div", { class: "inq-name" }, `${inq.customer.firstName} ${inq.customer.lastName}`.trim()),
@@ -749,12 +776,39 @@ function renderDetail(inq) {
       : null,
 
     pm.companyBikeQrUrl
-      ? el(
-          "div",
-          { class: "alert alert-info" },
-          "Company Bike QR-Code aus Typeform: ",
-          el("a", { href: pm.companyBikeQrUrl, target: "_blank", style: "font-weight:600;color:#1d4ed8" }, "QR-Code in neuem Tab öffnen ↗"),
-        )
+      ? (() => {
+          const qrBox = el("div", { style: "margin-top:6px" });
+          return el(
+            "div",
+            { class: "alert alert-info" },
+            el(
+              "div",
+              { class: "row-between" },
+              el("strong", {}, "Company Bike QR-Code aus Typeform"),
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "link-btn",
+                  onclick: async (e) => {
+                    const btn = e.currentTarget;
+                    btn.textContent = "Lade …";
+                    try {
+                      const r = await api(`/leasing/offers/${encodeURIComponent(inq.id)}/qr`, "GET");
+                      setChildren(qrBox, el("img", { src: r.dataUrl, style: "max-width:100%;border-radius:6px;border:1px solid #cbd5e1" }));
+                      btn.textContent = "✓ Geladen";
+                    } catch (err) {
+                      setChildren(qrBox, el("div", { class: "small", style: "color:#991b1b" }, err.message));
+                      btn.textContent = "Erneut versuchen";
+                    }
+                  },
+                },
+                "QR-Code hier anzeigen",
+              ),
+            ),
+            qrBox,
+          );
+        })()
       : null,
 
     specialNodes.length > 0

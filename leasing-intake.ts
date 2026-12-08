@@ -67,7 +67,7 @@ function cors(req: Request, res: Response, next: NextFunction) {
   const origin = req.headers.origin;
   if (origin && origin.startsWith("chrome-extension://")) {
     res.setHeader("Access-Control-Allow-Origin", origin);
-    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Jobrad-Client-Id, X-Jobrad-Client-Secret");
+    res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Jobrad-Client-Id, X-Jobrad-Client-Secret, X-Typeform-Token");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     res.setHeader("Vary", "Origin");
   }

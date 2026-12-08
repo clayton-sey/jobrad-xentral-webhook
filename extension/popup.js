@@ -42,11 +42,11 @@ document.getElementById("open-sidepanel")?.addEventListener("click", async () =>
 
 async function refreshOpenOffersBadge() {
   try {
-    const { serverUrl, apiKey } = state.settings || {};
+    const { serverUrl, apiKey, typeformToken } = state.settings || {};
     if (!serverUrl || !apiKey) return;
-    const res = await fetch(serverUrl.replace(/\/+$/, "") + "/leasing/offers", {
-      headers: { Authorization: `Bearer ${apiKey}` },
-    });
+    const headers = { Authorization: `Bearer ${apiKey}` };
+    if (typeformToken) headers["X-Typeform-Token"] = typeformToken;
+    const res = await fetch(serverUrl.replace(/\/+$/, "") + "/leasing/offers", { headers });
     if (!res.ok) return;
     const data = await res.json();
     const openCount = (data.inquiries || []).filter((i) => i.status === "open").length;
@@ -134,10 +134,11 @@ function applyProviderSelection(key) {
 
 async function init() {
   const local = await fetch(chrome.runtime.getURL("config.local.json")).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
-  const stored = await chrome.storage.local.get(["serverUrl", "apiKey"]);
+  const stored = await chrome.storage.local.get(["serverUrl", "apiKey", "typeformToken"]);
   state.settings = {
     serverUrl: stored.serverUrl || local.serverUrl || "https://jobrad-xentral-webhook-production.up.railway.app",
     apiKey: stored.apiKey || local.apiKey || "",
+    typeformToken: stored.typeformToken || local.typeformToken || "",
   };
   if (!state.settings.serverUrl || !state.settings.apiKey) {
     return message("Bitte zuerst Server-URL und API-Schlüssel unter „Einstellungen“ hinterlegen.", "warn");
